@@ -1,0 +1,185 @@
+/* Alpha Hive Live session view (view and navigation only).
+ * Shows the trading balance at the top of the Live session tab: XLM, USDC and an approximate
+ * USD value for the account in use, read-only from Horizon:
+ *   - the bridge bot account (public key from GET /setup/status) when the local bridge answers;
+ *   - otherwise the signed-in Alpha Hive account, on its selected network;
+ *   - otherwise a Sign in button.
+ * Below it, the start-the-bots controls stay visible. Until the local bridge is reachable and
+ * unlocked they are disabled, with a one-line note on how to start it. This file holds no keys,
+ * signs nothing, never posts to the bridge, and changes no gate: every order, arm and kill still
+ * goes through the existing handlers and the bridge's own checks.
+ */
+(function () {
+  "use strict";
+  var HORIZON = { public: "https://horizon.stellar.org", testnet: "https://horizon-testnet.stellar.org" };
+  var USDC = { public: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+               testnet: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5" };
+  var POLL_MS = 20000;
+  var CONTROLS = ["liveTestnetBtn", "liveConfirm", "liveArmBtn", "liveDisarmBtn", "deskRefresh", "deskCancelAll", "deskKill"];
+  var timer = null, seq = 0, px = null, pxAt = 0, lastAcct = "";
+
+  function $(id) { return document.getElementById(id); }
+  function auth() { return window.G6_AUTH || null; }
+  function keys() { return window.AlphaHiveKeySession || null; }
+  function liveMode() { return document.body.classList.contains("live-session"); }
+  function isPublicSite() { var a = auth(); return !a || !!a.public; }
+  function bridgeStatus() { var a = auth(); return a && !a.public && a.status ? a.status() : null; }
+  function unlocked() { var a = auth(); return !!(a && !a.public && a.unlocked && a.unlocked()); }
+  function net(n) { n = String(n || "").toLowerCase(); return n === "public" || n === "mainnet" || n === "live" ? "public" : "testnet"; }
+  function validG(a) { return typeof a === "string" && /^G[A-Z2-7]{55}$/.test(a); }
+  function short(a) { return a ? a.slice(0, 6) + "…" + a.slice(-6) : ""; }
+  function fmt(n, d) { var v = Number(n); return isFinite(v) ? v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: d == null ? 4 : d }) : "—"; }
+  function usd(n) { var v = Number(n); return isFinite(v) ? "$" + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"; }
+  function text(id, t) { var e = $(id); if (e) e.textContent = t; }
+  function fetchJson(url, ms) {
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var t = ctl ? setTimeout(function () { ctl.abort(); }, ms || 8000) : null;
+    return fetch(url, ctl ? { signal: ctl.signal, cache: "no-store" } : { cache: "no-store" }).then(function (r) {
+      if (t) clearTimeout(t);
+      if (r.status === 404) return { __missing: true };
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }, function (e) { if (t) clearTimeout(t); throw e; });
+  }
+
+  /* Which account the Live session uses right now. */
+  function account() {
+    var s = bridgeStatus();
+    if (s && s.bot_account && validG(s.bot_account.public_key)) {
+      return { address: s.bot_account.public_key, network: net(s.bot_account.network || s.stellar_network), source: "bridge" };
+    }
+    var k = keys();
+    if (k && k.isSignedIn && k.isSignedIn() && validG(k.address())) {
+      return { address: k.address(), network: net(k.network && k.network()), source: "key" };
+    }
+    return null;
+  }
+
+  function xlmUsd() {
+    if (px && Date.now() - pxAt < 60000) return Promise.resolve(px);
+    return fetchJson("https://api.exchange.coinbase.com/products/XLM-USD/ticker", 6000).then(function (j) {
+      var p = Number(j && j.price); if (!(p > 0)) throw new Error("no price");
+      return { price: p, src: "Coinbase" };
+    }).catch(function () {
+      return fetchJson("https://api.kraken.com/0/public/Ticker?pair=XLMUSD", 6000).then(function (j) {
+        var r = j && j.result ? j.result[Object.keys(j.result)[0]] : null;
+        var p = Number(r && r.c && r.c[0]); if (!(p > 0)) throw new Error("no price");
+        return { price: p, src: "Kraken" };
+      });
+    }).then(function (v) { px = v; pxAt = Date.now(); return v; }, function () { return null; });
+  }
+
+  function readBalances(acct) {
+    return fetchJson(HORIZON[acct.network] + "/accounts/" + acct.address, 8000).then(function (j) {
+      if (j.__missing) return { funded: false, xlm: 0, usdc: 0 };
+      var xlm = 0, usdc = 0, trust = false;
+      (j.balances || []).forEach(function (b) {
+        if (b.asset_type === "native") xlm = Number(b.balance) || 0;
+        else if (b.asset_code === "USDC" && b.asset_issuer === USDC[acct.network]) { usdc = Number(b.balance) || 0; trust = true; }
+      });
+      return { funded: true, xlm: xlm, usdc: usdc, trust: trust };
+    });
+  }
+
+  function paintBalances() {
+    var acct = account();
+    var box = $("lvBals"), sign = $("lvSignin");
+    if (!acct) {
+      if (box) box.hidden = true;
+      if (sign) sign.hidden = false;
+      text("lvAcct", "No account signed in.");
+      text("lvStat", "");
+      lastAcct = "";
+      return Promise.resolve(null);
+    }
+    if (box) box.hidden = false;
+    if (sign) sign.hidden = true;
+    var key = acct.source + ":" + acct.network + ":" + acct.address;
+    if (key !== lastAcct) { text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—"); lastAcct = key; }
+    var who = acct.source === "bridge" ? "Bridge bot account" : "Alpha Hive account";
+    var netTxt = acct.network === "public" ? "Public network (real funds)" : "Testnet";
+    var a = $("lvAcct");
+    if (a) { a.textContent = who + " · " + short(acct.address) + " · " + netTxt; a.title = acct.address; }
+    text("lvStat", "Reading balances from Horizon…");
+    var mine = ++seq;
+    return Promise.all([readBalances(acct), xlmUsd()]).then(function (r) {
+      if (mine !== seq) return null;
+      var b = r[0], p = r[1];
+      text("lvXlm", fmt(b.xlm) + " XLM");
+      text("lvUsdc", fmt(b.usdc) + " USDC");
+      if (p) {
+        var v = b.usdc + b.xlm * p.price;
+        text("lvUsd", "≈ " + usd(v));
+        if (acct.network === "testnet") { var tag = document.createElement("small"); tag.textContent = "testnet, no cash value"; $("lvUsd").appendChild(tag); }
+      } else text("lvUsd", "USD value unavailable");
+      var bits = [];
+      if (!b.funded) bits.push("Not on-chain yet: fund it with at least 1 XLM.");
+      else if (!b.trust) bits.push("No USDC trustline yet.");
+      bits.push("Read-only from Horizon at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (p ? " · XLM-USD " + p.price.toFixed(4) + " from " + p.src : "") + ".");
+      text("lvStat", bits.join(" "));
+      return b;
+    }).catch(function () {
+      if (mine !== seq) return null;
+      text("lvStat", "Could not read balances from Horizon. Retrying shortly.");
+      return null;
+    });
+  }
+
+  /* Enable the start-the-bots controls only once the local bridge answers and is unlocked. */
+  function gate() {
+    if (!liveMode()) return;
+    var pub = isPublicSite(), status = bridgeStatus(), on = unlocked();
+    var note = $("lvBridgeNote"), un = $("lvUnlockBtn");
+    if (note) {
+      note.hidden = on;
+      if (pub) note.innerHTML = "Bridge not connected: on your computer run <code>python -m bridge</code> and <code>python web/app.py</code>, open <code>http://127.0.0.1:8642/terminal/?mode=live</code>, then Unlock.";
+      else if (!status) note.innerHTML = "Bridge not reachable: start it with <code>python -m bridge</code>, then Unlock.";
+      else note.innerHTML = "Bridge connected. Unlock to arm, run and use the kill switch.";
+    }
+    if (un) { un.hidden = on; un.disabled = pub || !status; }
+    var box = $("liveArmBox");
+    if (box) box.hidden = false;
+    if (!on) {
+      // Show the controls so the steps are visible, but keep them inert until unlocked.
+      ["liveTestnetBtn", "liveConfirmLbl", "liveConfirm", "liveArmBtn", "liveDisarmBtn"].forEach(function (id) { var e = $(id); if (e) e.hidden = false; });
+      text("liveArmStat", "Locked · arming needs the local bridge and an unlocked session.");
+    }
+    CONTROLS.forEach(function (id) { var e = $(id); if (e) e.disabled = !on; });
+    if (typeof window.G6_SESS_REPAINT === "function") window.G6_SESS_REPAINT();
+  }
+
+  function paint() {
+    if (!$("liveView")) return;
+    subscribe();
+    gate();
+    if (liveMode()) paintBalances();
+  }
+
+  function show() {
+    if (!$("liveView")) return;
+    var a = auth();
+    if (a && !a.public && a.refreshStatus) { a.refreshStatus().then(paint, paint); } else paint();
+    if (timer) clearInterval(timer);
+    timer = setInterval(function () { if (liveMode()) paintBalances(); else { clearInterval(timer); timer = null; } }, POLL_MS);
+  }
+
+  function init() {
+    var sbtn = $("lvSignInBtn");
+    if (sbtn) sbtn.onclick = function () { var h = window.G6_HIVE_ACCOUNT; if (h && h.open) h.open({ signin: true }); };
+    var un = $("lvUnlockBtn");
+    if (un) un.onclick = function () { var a = auth(); if (a && !a.public) a.openUnlock("Unlock to use Live session. Real funds stay behind the risk guard, kill switch and daily loss stop."); };
+    var rb = $("lvRunBtn");
+    if (rb) rb.onclick = function () { var sb = $("startSess"); if (unlocked() && sb && !sb.disabled) sb.click(); };
+    subscribe();
+  }
+  var subscribed = false;
+  function subscribe() {
+    var k = keys();
+    if (subscribed || !k || !k.onChange) return;
+    subscribed = true;
+    try { k.onChange(function () { if (liveMode()) paint(); }); } catch (e) {}
+  }
+
+  window.AlphaHiveLiveView = { init: init, show: show, paint: paint, gate: gate, account: account };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();

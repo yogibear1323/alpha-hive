@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from flask import Flask, Response, abort, jsonify, request, send_file  # noqa: E402
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file  # noqa: E402
 
 from agents.base import (BotError, get_provider, load_config, load_market,  # noqa: E402
                          load_risk_rules, redact_obj)
@@ -57,6 +57,21 @@ def index():
 
 
 
+TERMINAL_PAGE = ROOT / "terminal" / "index.html"
+
+
+@app.get("/terminal/")
+def terminal_page():
+    """Serve the same terminal page as GitHub Pages, from localhost so it can reach the bridge."""
+    return send_file(TERMINAL_PAGE, mimetype="text/html; charset=utf-8")
+
+
+@app.get("/terminal")
+def terminal_redirect():
+    return redirect("/terminal/" + (("?" + request.query_string.decode()) if request.query_string else ""))
+
+
+@app.get("/terminal/vendor/<path:name>")
 @app.get("/vendor/<path:name>")
 def vendor(name):
     """Serve locally vendored browser scripts from terminal/vendor (no CDNs)."""

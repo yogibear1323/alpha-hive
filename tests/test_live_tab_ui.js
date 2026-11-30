@@ -1,0 +1,215 @@
+/**
+ * Live session tab on the public site (github.io) with no bridge.
+ * Run: node --test tests/test_live_tab_ui.js
+ * The browser part needs Playwright + Chromium; it is skipped when they are not installed.
+ * Set PLAYWRIGHT_DIR (folder holding the playwright package) and PW_CHROMIUM (executable) if needed.
+ * Every network call is answered locally: the page is served as if from yogibear1323.github.io,
+ * Horizon and the price feeds are mocked, and nothing reaches the internet or a local bridge.
+ */
+const { describe, it, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+
+const ROOT = path.join(__dirname, "..", "terminal");
+const src = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+const view = fs.readFileSync(path.join(ROOT, "vendor", "live-view.js"), "utf8");
+
+describe("live tab source", () => {
+  it("setMode('live') no longer returns early on the public site", () => {
+    const body = src.slice(src.indexOf("function setMode(which)"), src.indexOf("$(\"modeSingle\").onclick"));
+    assert.doesNotMatch(body, /G6_AUTH\.public\)\{[^}]*return;/);
+    assert.match(body, /AlphaHiveLiveView\.show\(\)/);
+  });
+  it("supports ?mode=live deep links", () => {
+    assert.match(src, /m==="live"\|\|q\.has\("live"\)/);
+  });
+  it("keeps the CSP unchanged (no new hosts)", () => {
+    const csp = src.match(/Content-Security-Policy" content="([^"]+)"/)[1];
+    assert.equal(csp, "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self' https://horizon.stellar.org https://horizon-testnet.stellar.org https://friendbot.stellar.org https://api.exchange.coinbase.com https://api.kraken.com http://127.0.0.1:8765 http://localhost:8765 http://127.0.0.1:8642 http://localhost:8642; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'");
+  });
+  it("live view never posts to the bridge or touches keys", () => {
+    assert.doesNotMatch(view, /method:\s*"POST"/);
+    assert.doesNotMatch(view, /\bsignXDR\b|localStorage|sessionStorage|\.secret\b/);
+    assert.doesNotMatch(view, /\.call\(/);
+  });
+});
+
+function loadPlaywright() {
+  const tries = [process.env.PLAYWRIGHT_DIR && path.join(process.env.PLAYWRIGHT_DIR, "playwright"), "playwright", "/workspace/pw/node_modules/playwright"].filter(Boolean);
+  for (const t of tries) { try { return require(t); } catch (e) {} }
+  return null;
+}
+function chromiumPath() {
+  if (process.env.PW_CHROMIUM) return process.env.PW_CHROMIUM;
+  const base = path.join(process.env.HOME || "", ".cache", "ms-playwright");
+  try {
+    for (const d of fs.readdirSync(base).sort().reverse()) {
+      const p = path.join(base, d, "chrome-headless-shell-linux64", "chrome-headless-shell");
+      if (d.startsWith("chromium_headless_shell") && fs.existsSync(p)) return p;
+    }
+  } catch (e) {}
+  return undefined;
+}
+
+const PW = loadPlaywright();
+const SITE = "https://yogibear1323.github.io/alpha-hive/terminal/";
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json" };
+
+describe("live tab on the public site with no bridge", { skip: PW ? false : "playwright not installed" }, () => {
+  let browser;
+  before(async () => { browser = await PW.chromium.launch({ executablePath: chromiumPath() }); });
+  after(async () => { if (browser) await browser.close(); });
+
+  async function open(query, opts) {
+    opts = opts || {};
+    const base = opts.base || SITE;
+    const page = await browser.newPage({ viewport: { width: opts.width || 1280, height: 900 } });
+    const seen = { bridge: 0, horizon: [], errors: [] };
+    page.on("pageerror", (e) => seen.errors.push(e.message));
+    await page.route("**/*", (route) => {
+      const u = new URL(route.request().url());
+      const pre = new URL(base).pathname;
+      if (u.origin === new URL(base).origin && u.pathname.startsWith(pre)) {
+        let rel = u.pathname.slice(pre.length) || "index.html";
+        const f = path.join(ROOT, rel);
+        if (!f.startsWith(ROOT) || !fs.existsSync(f)) return route.fulfill({ status: 404, body: "" });
+        return route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || "application/octet-stream", body: fs.readFileSync(f) });
+      }
+      if (/^(127\.0\.0\.1|localhost)$/.test(u.hostname)) {
+        seen.bridge++;
+        if (opts.bridge) return opts.bridge(route, u);
+        return route.abort();
+      }
+      if (u.hostname === "horizon-testnet.stellar.org" && u.pathname.startsWith("/accounts/")) {
+        seen.horizon.push(u.pathname);
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balances: [
+          { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", balance: "45.5000000" },
+          { asset_type: "native", balance: "123.4567000" }] }) });
+      }
+      if (u.hostname === "api.exchange.coinbase.com" && u.pathname === "/products/XLM-USD/ticker") {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ price: "0.2500" }) });
+      }
+      if (u.hostname.endsWith("stellar.org") || u.hostname.endsWith("coinbase.com") || u.hostname.endsWith("kraken.com")) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+      }
+      return route.abort();
+    });
+    await page.goto(base + (query || ""));
+    await page.waitForFunction(() => !!window.AlphaHiveLiveView && !!window.G6_AUTH);
+    return { page, seen };
+  }
+
+  it("Live session is clickable and shows the view with disabled controls and a Sign in button", async () => {
+    const { page, seen } = await open("");
+    assert.equal(await page.isDisabled("#modeLive"), false);
+    await page.click("#modeLive");
+    await page.waitForFunction(() => document.body.classList.contains("live-session"));
+    assert.equal(await page.isVisible("#liveView"), true);
+    assert.equal(await page.isVisible("#lvSignInBtn"), true);
+    assert.equal(await page.isVisible("#lvBals"), false);
+    assert.equal(await page.isVisible("#unlockOverlay"), false);
+    const note = await page.textContent("#lvBridgeNote");
+    assert.match(note, /python -m bridge/);
+    assert.match(note, /Unlock/);
+    for (const id of ["lvUnlockBtn", "lvRunBtn", "liveTestnetBtn", "liveConfirm", "liveArmBtn", "liveDisarmBtn", "deskRefresh", "deskCancelAll", "deskKill", "startSess"]) {
+      assert.equal(await page.isVisible("#" + id), true, id + " visible");
+      assert.equal(await page.isDisabled("#" + id), true, id + " disabled");
+    }
+    assert.equal(await page.getAttribute("#modeLive", "class").then((c) => /\bon\b/.test(c)), true);
+    // The view sits above the start-the-bots controls.
+    const order = await page.evaluate(() => { const v = document.getElementById("lvBals").parentElement, a = document.getElementById("liveArmBox"); return v.contains(a) && !!(document.getElementById("lvTitle").compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING); });
+    assert.equal(order, true);
+    // Clicking a disabled control does nothing, and nothing called a bridge.
+    await page.click("#deskKill", { force: true });
+    assert.equal(seen.bridge, 0);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("?mode=live opens the view directly", async () => {
+    const { page, seen } = await open("?mode=live");
+    await page.waitForFunction(() => document.body.classList.contains("live-session"));
+    assert.equal(await page.isVisible("#liveView"), true);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("shows XLM, USDC and approx USD for a signed-in Alpha Hive account (read-only Horizon)", async () => {
+    const { page, seen } = await open("?mode=live");
+    await page.waitForFunction(() => window.AlphaHiveKeySession && typeof AlphaHiveKeySession.generateAccount === "function", null, { timeout: 15000 });
+    const addr = await page.evaluate(() => { const g = AlphaHiveKeySession.generateAccount({ network: "testnet" }); AlphaHiveKeySession.createAccount({ address: g.address, secret: g.secret, network: "testnet" }); return g.address; });
+    await page.waitForFunction(() => /XLM/.test(document.getElementById("lvXlm").textContent) && /≈/.test(document.getElementById("lvUsd").textContent), null, { timeout: 10000 });
+    assert.equal(await page.isVisible("#lvBals"), true);
+    assert.equal(await page.isVisible("#lvSignInBtn"), false);
+    assert.equal((await page.textContent("#lvXlm")).replace(/,/g, ""), "123.4567 XLM");
+    assert.equal(await page.textContent("#lvUsdc"), "45.50 USDC");
+    assert.match(await page.textContent("#lvUsd"), /≈ \$76\.36testnet, no cash value/);
+    assert.match(await page.textContent("#lvAcct"), /Alpha Hive account .* Testnet/);
+    assert.ok(seen.horizon.length >= 1 && seen.horizon.every((p) => p === "/accounts/" + addr), seen.horizon.join(","));
+    // Trading controls stay disabled without the bridge even when signed in.
+    for (const id of ["lvRunBtn", "liveArmBtn", "deskKill", "startSess"]) assert.equal(await page.isDisabled("#" + id), true, id);
+    assert.equal(seen.bridge, 0);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("Single run and Demo session still work as before", async () => {
+    const { page, seen } = await open("");
+    await page.click("#modeLive");
+    await page.click("#modeSession");
+    assert.equal(await page.evaluate(() => document.body.classList.contains("session-mode") && !document.body.classList.contains("live-session")), true);
+    assert.equal(await page.isVisible("#liveView"), false);
+    assert.equal(await page.isDisabled("#startSess"), false);
+    assert.equal(await page.textContent("#startSess"), "▶ Run demo session");
+    await page.click("#modeSingle");
+    assert.equal(await page.evaluate(() => document.body.classList.contains("session-mode")), false);
+    assert.equal(await page.isVisible("#runBtn"), true);
+    assert.equal(await page.isVisible("#liveView"), false);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("on localhost with a bridge it shows the bot account, then enables the controls after unlock", async () => {
+    const BOT = "GBLGEMGXQ7EXAMPLEBOTACCOUNTAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".slice(0, 56).replace(/[^A-Z2-7]/g, "A");
+    const posts = [];
+    const bridge = (route, u) => {
+      const j = (o) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(o) });
+      if (route.request().method() === "POST") posts.push(u.pathname);
+      if (u.pathname === "/setup/status") return j({ ok: true, passphrase_set: true, bot_account: { public_key: BOT, network: "testnet" }, stellar_network: "testnet", session_idle_seconds: 900 });
+      if (u.pathname === "/unlock") return j({ token: "t", expires_in: 900 });
+      if (u.pathname === "/session") return j({ bot_account: { public_key: BOT }, stellar_network: "testnet" });
+      if (u.pathname === "/stellar/account") return j({ funded: true, xlm: "123.4567", usdc: "45.5" });
+      if (u.pathname === "/stellar/orders") return j({ mode: "OFF", network: "testnet", orders: [], fills: [], open_offers: [], positions: [] });
+      return j({});
+    };
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await page.waitForFunction(() => document.body.classList.contains("live-session"));
+    await page.waitForFunction(() => /Bridge bot account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    assert.match(await page.textContent("#lvBridgeNote"), /Bridge connected\. Unlock/);
+    assert.equal(await page.isDisabled("#lvUnlockBtn"), false);
+    assert.equal(await page.isDisabled("#deskKill"), true);
+    await page.click("#lvUnlockBtn");
+    await page.fill("#unlockPass", "pass");
+    await page.click("#unlockGo");
+    await page.waitForFunction(() => !document.getElementById("deskKill").disabled, null, { timeout: 5000 });
+    assert.equal(await page.isVisible("#lvBridgeNote"), false);
+    assert.equal(await page.isVisible("#lvUnlockBtn"), false);
+    assert.equal(await page.isDisabled("#lvRunBtn"), false);
+    assert.equal(await page.isDisabled("#liveTestnetBtn"), false);
+    assert.equal(await page.isVisible("#liveArmBtn"), false, "mainnet arm stays hidden on testnet as before");
+    assert.match((await page.textContent("#lvXlm")).replace(/,/g, ""), /123\.4567 XLM/);
+    assert.deepEqual(posts, ["/unlock"], "the view itself posts nothing");
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("fits a phone screen without sideways scrolling in the live view", async () => {
+    const { page, seen } = await open("?mode=live", { width: 390 });
+    await page.waitForFunction(() => document.body.classList.contains("live-session"));
+    const over = await page.evaluate(() => { const v = document.getElementById("liveView"); return v.scrollWidth - v.clientWidth; });
+    assert.ok(over <= 1, "live view overflows by " + over + "px");
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+});
