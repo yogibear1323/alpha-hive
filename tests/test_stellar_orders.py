@@ -73,6 +73,10 @@ class FakeHorizon:
         self.fail_next = None
         self.maker = Keypair.random().public_key
         self.path_rate = None   # override USDC-per-XLM for path payments
+        self.day_open_px = None
+
+    def day_open(self, day_start_ms):
+        return self.day_open_px
 
     # reads
     def account(self, address):
@@ -350,9 +354,8 @@ def test_daily_loss_stop_latches_and_cancels_offers(tmp_path):
     c, h, fake, s, _ = make(tmp_path)
     arm_testnet(c, h)
     c.post("/stellar/orders", json={**ORDER, "order_type": "limit", "limit_price": 0.2}, headers=h)
-    # Record a bad fill today: bought 100 XLM at 0.31; mid is 0.25 -> -$6 marked to market
-    led = Ledger(s.state_dir, "testnet")
-    led.add_fill(make_fill("x", "manual:1", "buy", "100", "31"))
+    # A position opened today: bought 100 XLM at 0.31; mid is 0.25 -> -$6 marked to market
+    seed_position(Ledger(s.state_dir, "testnet"), "100", "31", stop=0.2, target=0.4)
     r = c.post("/stellar/orders", json=ORDER, headers=h)
     assert r.status_code == 409 and r.json()["detail"]["blocked"] == "daily_loss_stop"
     assert fake.offers == {}   # resting offer cancelled when the stop hit
@@ -424,8 +427,191 @@ def test_desk_refuses_mainnet_without_live_ok(tmp_path):
     assert e.value.code == "mainnet_locked" and fake.submitted == []
 
 
-def test_pnl_summary_marks_to_market():
-    data = {"fills": [make_fill("a", "k1", "buy", "100", "25"), make_fill("a", "k2", "sell", "40", "11")]}
-    p = pnl_summary(data, Decimal("0.26"), day=utc_day())
-    # buy 100 @0.25 -> +1.00 at 0.26; sell 40 @0.275 -> +0.60 vs 0.26
-    assert p["net_xlm"] == 60 and abs(p["today_pnl_usd"] - 1.6) < 1e-6
+def seed_position(led, xlm, usdc, ts=None, stop=0.2, target=0.4, network="testnet"):
+    import time as _t
+    import uuid as _u
+    oid = _u.uuid4().hex[:12]
+    ts = ts if ts is not None else _t.time()
+    led.add_order({"id": oid, "ts": ts, "network": network, "side": "buy", "type": "market", "status": "filled",
+                   "xlm": xlm, "filled_xlm": "0", "filled_usdc": "0", "plan": {"stop": stop, "target": target}})
+    led.add_fill(make_fill(oid, f"seed:{oid}", "buy", xlm, usdc, ts=ts))
+    return "p-" + oid
+
+
+def test_pnl_summary_marks_to_market(tmp_path):
+    led = Ledger(tmp_path, "testnet")
+    pid = seed_position(led, "100", "25")                       # 100 @ 0.25 today
+    led.add_fill(make_fill("q", "k2", "sell", "40", "11"), alloc=[pid], reason="queen_sell")   # 40 @ 0.275
+    p = pnl_summary(led.load(), Decimal("0.26"), day=utc_day())
+    # realized 40*(0.275-0.25)=+1.00; open 60*(0.26-0.25)=+0.60
+    assert p["net_xlm"] == 60 and abs(p["today_pnl_usd"] - 1.6) < 1e-6 and abs(p["total_pnl_usd"] - 1.6) < 1e-6
+    assert p["open_positions"] == 1
+
+
+def test_carried_over_position_counts_from_day_open(tmp_path):
+    import time as _t
+    led = Ledger(tmp_path, "testnet")
+    yesterday = _t.time() - 86400 * 1.5
+    seed_position(led, "100", "20", ts=yesterday)               # 100 @ 0.20, carried over
+    # Day opened at 0.30, now 0.24: today's loss is 100 * (0.24 - 0.30) = -6 even though total is +4.
+    p = pnl_summary(led.load(), Decimal("0.24"), day=utc_day(), day_open=Decimal("0.30"))
+    assert abs(p["today_pnl_usd"] + 6) < 1e-6 and abs(p["total_pnl_usd"] - 4) < 1e-6
+    # Opened today: measured from entry, not the day open.
+    led2 = Ledger(tmp_path / "b", "testnet")
+    seed_position(led2, "100", "26")
+    p2 = pnl_summary(led2.load(), Decimal("0.24"), day=utc_day(), day_open=Decimal("0.30"))
+    assert abs(p2["today_pnl_usd"] + 2) < 1e-6
+
+
+def test_carried_over_loss_trips_daily_stop_but_deposits_do_not(tmp_path):
+    import time as _t
+    c, h, fake, s, _ = make(tmp_path)
+    fake.day_open_px = Decimal("0.31")
+    arm_testnet(c, h)
+    seed_position(Ledger(s.state_dir, "testnet"), "100", "20", ts=_t.time() - 86400 * 2, stop=0.1, target=0.5)
+    fake.xlm_bal += Decimal("100")       # that position's XLM; a deposit-sized balance change on top:
+    fake.usdc_bal += Decimal("500")      # deposits move equity but never the stop
+    r = c.post("/stellar/orders", json=ORDER, headers=h)
+    # 100 * (0.25 mid - 0.31 day open) = -6 <= -5
+    assert r.status_code == 409 and r.json()["detail"]["blocked"] == "daily_loss_stop"
+
+
+def _open_market(c, h, **extra):
+    r = c.post("/stellar/orders", json={**ORDER, **extra}, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()["order"]
+
+
+def _tick(c, h, now=None):
+    if now is None:
+        r = c.post("/stellar/monitor/tick", headers=h)
+        assert r.status_code == 200, r.text
+        return r.json()
+    return c.app.state.bridge["monitor_tick"](now=now)
+
+
+def test_stop_exit_sells_at_market(tmp_path):
+    c, h, fake, s, bot = make(tmp_path)
+    arm_testnet(c, h)
+    o = _open_market(c, h)
+    assert _tick(c, h)["exits"] == []          # bid 0.249 is between stop 0.24 and target 0.27
+    xlm_before = fake.xlm_bal
+    fake.bid, fake.ask = Decimal("0.239"), Decimal("0.241")
+    res = _tick(c, h)
+    assert res["exits"][0]["reason"] == "stop" and res["exits"][0]["ok"] and res["exits"][0]["tx_hash"]
+    snap = c.get("/stellar/orders", headers=h).json()
+    pos = next(p for p in snap["positions"] if p["order_id"] == o["id"])
+    assert pos["status"] == "closed" and pos["exit_reason"] == "stop" and pos["exit_link"].startswith("https://stellar.expert/")
+    assert pos["stop"] == 0.24 and pos["target"] == 0.27
+    exit_order = snap["orders"][0]
+    assert exit_order["side"] == "sell" and exit_order["reason"] == "stop" and exit_order["type"] == "market"
+    assert Decimal(exit_order["dest_min"]) < Decimal(exit_order["dest_quote"])     # slippage floor on exits too
+    assert fake.xlm_bal < xlm_before and snap["pnl"]["net_xlm"] == 0 and snap["pnl"]["realized_usd"] < 0
+    assert bot.secret not in json.dumps(snap)
+    assert _tick(c, h)["exits"] == []          # nothing left to exit
+
+
+def test_target_exit(tmp_path):
+    c, h, fake, s, _ = make(tmp_path)
+    arm_testnet(c, h)
+    _open_market(c, h)
+    fake.bid, fake.ask = Decimal("0.271"), Decimal("0.272")
+    res = _tick(c, h)
+    assert res["exits"][0]["reason"] == "target" and res["exits"][0]["ok"]
+    snap = c.get("/stellar/orders", headers=h).json()
+    assert snap["positions"][0]["exit_reason"] == "target" and snap["pnl"]["realized_usd"] > 0
+
+
+def test_max_hold_exit(tmp_path):
+    import time as _t
+    c, h, fake, s, _ = make(tmp_path)
+    arm_testnet(c, h)
+    _open_market(c, h, max_hold_s=60)
+    assert _tick(c, h, now=_t.time() + 30)["exits"] == []
+    res = _tick(c, h, now=_t.time() + 61)
+    assert res["exits"][0]["reason"] == "max_hold" and res["exits"][0]["ok"]
+
+
+def test_exit_price_impact_guard_retries_later(tmp_path):
+    c, h, fake, s, _ = make(tmp_path)
+    arm_testnet(c, h)
+    _open_market(c, h)
+    fake.bid, fake.ask = Decimal("0.239"), Decimal("0.241")
+    fake.path_rate = Decimal("0.20")           # path pays 16% under the bid: refused, kept open
+    res = _tick(c, h)
+    assert res["exits"][0]["ok"] is False and "price_impact" not in str(res["exits"][0].get("reason"))
+    snap = c.get("/stellar/orders", headers=h).json()
+    assert snap["positions"][0]["status"] == "open" and snap["positions"][0]["exit_error"]
+    fake.path_rate = None
+    assert _tick(c, h)["exits"][0]["ok"] is True
+
+
+def test_exits_still_run_after_daily_stop_latches(tmp_path):
+    c, h, fake, s, _ = make(tmp_path)
+    arm_testnet(c, h)
+    _open_market(c, h)
+    seed_position(Ledger(s.state_dir, "testnet"), "100", "31", stop=0.1, target=0.9)   # -$6 today
+    fake.xlm_bal += Decimal("100")
+    assert c.post("/stellar/orders", json=ORDER, headers=h).json()["detail"]["blocked"] == "daily_loss_stop"
+    fake.bid, fake.ask = Decimal("0.239"), Decimal("0.241")   # first position's stop
+    res = _tick(c, h)
+    assert any(e["reason"] == "stop" and e["ok"] for e in res["exits"])
+    assert res["daily"]["stopped"] is True
+    assert c.post("/stellar/orders", json=ORDER, headers=h).status_code == 409   # entries stay blocked
+
+
+def test_kill_switch_flattens_positions_and_cancels_offers(tmp_path):
+    c, h, fake, s, _ = make(tmp_path, STELLAR_MAX_OPEN_POSITIONS="2")
+    fake.usdc_bal = Decimal("1000")
+    arm_testnet(c, h)
+    c.post("/stellar/orders", json={**ORDER, "order_type": "limit", "limit_price": 0.2, "risk_pct": 0.1}, headers=h)
+    assert fake.offers
+    _open_market(c, h)
+    k = c.post("/stellar/kill", json={"reason": "test"}, headers=h).json()
+    assert k["cancel"]["cancelled"] == [7000] and fake.offers == {}
+    assert k["flatten"]["ok"] is True and k["flatten"]["order"]["reason"] == "kill_switch"
+    snap = c.get("/stellar/orders", headers=h).json()
+    assert snap["pnl"]["net_xlm"] == 0 and all(p["status"] == "closed" for p in snap["positions"])
+    assert snap["positions"][0]["exit_reason"] == "kill_switch"
+    assert snap["kill_switch"] is True and snap["stellar_testnet_armed"] is False
+
+
+def test_flatten_keeps_the_xlm_reserve(tmp_path):
+    c, h, fake, s, _ = make(tmp_path)
+    arm_testnet(c, h)
+    o = _open_market(c, h)
+    fake.xlm_bal = Decimal("20")    # pretend most XLM left the account: only 20 - reserve - 1 is spare
+    k = c.post("/stellar/kill", json={}, headers=h).json()
+    spare = Decimal("20") - Decimal("1.5") - Decimal("1")
+    assert Decimal(k["flatten"]["sold_xlm"]) == spare
+    assert fake.xlm_bal >= Decimal("2.5")
+
+
+def test_drawdown_cap_latches_kill_and_flattens(tmp_path):
+    c, h, fake, s, _ = make(tmp_path, STELLAR_MAX_DRAWDOWN_USD="10", STELLAR_DAILY_LOSS_STOP_USD="50")
+    arm_testnet(c, h)
+    seed_position(Ledger(s.state_dir, "testnet"), "100", "35.5", stop=0.1, target=0.9)   # -$10.5 at mid 0.25
+    fake.xlm_bal += Decimal("100")
+    res = _tick(c, h)
+    assert res["drawdown"]["breached"] is True
+    assert res["kill"]["flatten"]["order"]["reason"] == "drawdown_cap"
+    assert (s.state_dir / "KILL_SWITCH").exists()
+    assert c.post("/stellar/mode", json={"mode": "TESTNET"}, headers=h).status_code == 423
+    snap = c.get("/stellar/orders", headers=h).json()
+    assert snap["pnl"]["net_xlm"] == 0 and snap["drawdown"]["limit_usd"] == 10
+
+
+def test_drawdown_measured_from_arming(tmp_path):
+    c, h, fake, s, _ = make(tmp_path, STELLAR_MAX_DRAWDOWN_USD="10", STELLAR_DAILY_LOSS_STOP_USD="50")
+    seed_position(Ledger(s.state_dir, "testnet"), "100", "35.5", stop=0.1, target=0.9)  # already -10.5
+    fake.xlm_bal += Decimal("100")
+    arm_testnet(c, h)                   # baseline includes the existing loss
+    res = _tick(c, h)
+    assert res["drawdown"]["breached"] is False and res["drawdown"]["since_arm_loss_usd"] == 0
+
+
+def test_mainnet_exits_need_allow_live(tmp_path):
+    c, h, fake, s, _ = make(tmp_path, network="public", allow_live="0")
+    seed_position(Ledger(s.state_dir, "public"), "100", "30", stop=0.26, target=0.9, network="public")
+    res = _tick(c, h)
+    assert res["ran"] is False and fake.submitted == []

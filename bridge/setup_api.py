@@ -8,6 +8,9 @@ from /unlock.
 """
 from __future__ import annotations
 
+import functools
+import json
+import threading
 import time
 from decimal import ROUND_DOWN, Decimal
 from typing import Literal, Optional
@@ -32,7 +35,7 @@ from bridge.stellar_dex import (
     is_secret_key,
 )
 from bridge.stellar_orders import (
-    MAX_SLIPPAGE_PCT, Desk, Horizon, Ledger, OrderError, balances as dex_balances, pnl_summary,
+    MAX_SLIPPAGE_PCT, Desk, Horizon, Ledger, OrderError, balances as dex_balances,
 )
 
 
@@ -107,6 +110,7 @@ class StellarOrderIn(BaseModel):
     order_type: Literal["market", "limit"] = "market"
     limit_price: Optional[float] = None
     slippage_pct: Optional[float] = 0.5
+    max_hold_s: Optional[int] = Field(default=None, ge=0, le=7 * 86400)
 
 
 class StellarKillIn(BaseModel):
@@ -481,6 +485,7 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
                 raise HTTPException(423, "Kill switch is engaged. Release it on this machine: python -m bridge release-kill")
             st["stellar_testnet_armed"] = True
             st["stellar_armed"] = False
+            _set_arm_baseline()
             audit({"result": "stellar_testnet_armed"})
             return {"ok": True, "stellar_armed": False, "stellar_testnet_armed": True, "network": "testnet"}
         # LIVE = public/mainnet
@@ -495,6 +500,7 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
         if stellar_guard.kill_engaged():
             raise HTTPException(423, "Kill switch is engaged.")
         st["stellar_armed"] = True
+        _set_arm_baseline()
         audit({"result": "stellar_live_armed"})
         return {"ok": True, "stellar_armed": True, "stellar_testnet_armed": False, "network": "public"}
 
@@ -532,6 +538,133 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
             return "LIVE" if (settings.allow_live and st["stellar_armed"]) else "PREVIEW"
         return "TESTNET" if st["stellar_testnet_armed"] else "PREVIEW"
 
+    lock = st.setdefault("desk_lock", threading.RLock())
+
+    def locked(fn):
+        """Serialize desk routes with the exit monitor (one ledger writer at a time)."""
+        @functools.wraps(fn)
+        def wrapper(*a, **kw):
+            with lock:
+                return fn(*a, **kw)
+        return wrapper
+
+    def _arm_path():
+        return settings.state_dir / f"stellar_arm_{_net()}.json"
+
+    def _arm_rec() -> dict:
+        try:
+            d = json.loads(_arm_path().read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _set_arm_baseline():
+        """Drawdown is measured from the trading P&L at the moment Live was armed."""
+        base = None
+        desk = _desk()
+        if desk is not None:
+            try:
+                with lock:
+                    base = desk.pnl()["total_pnl_usd"]
+            except Exception:  # noqa: BLE001 - set lazily on the next check
+                base = None
+        settings.state_dir.mkdir(parents=True, exist_ok=True)
+        _arm_path().write_text(json.dumps({"armed_ts": time.time(), "baseline_total_pnl": base}), encoding="utf-8")
+
+    def _drawdown(pnl: dict) -> dict | None:
+        rec = _arm_rec()
+        if not rec:
+            return None
+        if rec.get("baseline_total_pnl") is None:
+            rec["baseline_total_pnl"] = pnl["total_pnl_usd"]
+            _arm_path().write_text(json.dumps(rec), encoding="utf-8")
+        loss = max(0.0, float(rec["baseline_total_pnl"]) - float(pnl["total_pnl_usd"]))
+        cap = float(settings.stellar_max_drawdown_usd)
+        return {"since_arm_loss_usd": round(loss, 4), "limit_usd": cap, "breached": loss >= cap,
+                "armed_ts": rec.get("armed_ts")}
+
+    def _kill_and_flatten(desk, reason: str) -> dict:
+        """Latch the kill switch, disarm, cancel offers and market-sell bot-bought XLM."""
+        if not stellar_guard.kill_engaged():
+            stellar_guard.engage_kill(reason)
+        _disarm()
+        out = {"ok": True, "kill_switch": True, "disarmed": True, "cancel": None, "flatten": None,
+               "release": "python -m bridge release-kill (on this machine)"}
+        if desk is not None and _cancel_ok():
+            try:
+                res = desk.flatten(secret=st.get("bot_secret") or "", exit_ok=True, reason=reason)
+                out["cancel"], out["flatten"] = res["cancel"], res["exit"]
+            except (OrderError, httpx.HTTPError) as e:
+                out["cancel"] = out["cancel"] or {"ok": False, "error": str(e)}
+                out["flatten"] = {"ok": False, "error": str(e)}
+        audit({"result": "stellar_kill", "reason": reason[:80],
+               "cancelled": (out["cancel"] or {}).get("cancelled"),
+               "flatten_tx": ((out["flatten"] or {}).get("order") or {}).get("tx_hash")})
+        return out
+
+    def monitor_tick(now: float | None = None) -> dict:
+        """One pass of the exit monitor. Exits only ever reduce risk; they never open anything.
+
+        Runs while positions are open (or Live is armed), on testnet always and on mainnet only when
+        ALPHA_HIVE_ALLOW_LIVE=1. Order: kill switch flattens; drawdown cap latches the kill switch;
+        daily loss stop latches (entries blocked, resting offers cancelled); stop/target/max-hold exits.
+        """
+        desk = _desk()
+        if desk is None or not _cancel_ok():
+            return {"ran": False, "why": "no bot account" if desk is None else "mainnet exits need ALPHA_HIVE_ALLOW_LIVE=1"}
+        with lock:
+            secret = st.get("bot_secret") or ""
+            armed = st["stellar_testnet_armed"] or st["stellar_armed"]
+            if not desk.open_positions() and not armed and not stellar_guard.kill_engaged():
+                return {"ran": False, "why": "nothing open"}
+            if stellar_guard.kill_engaged():
+                desk.refresh()
+                if desk.open_positions() or desk.open_orders():
+                    return {"ran": True, "kill": _kill_and_flatten(desk, "kill_switch")}
+                return {"ran": True, "kill": None}
+            px = desk.prices()
+            pnl = desk.pnl(px)
+            dd = _drawdown(pnl)
+            if dd and dd["breached"]:
+                return {"ran": True, "drawdown": dd, "kill": _kill_and_flatten(desk, "drawdown_cap")}
+            acc = desk.h.account(desk.public)
+            daily = None
+            if acc:
+                daily = stellar_guard.daily_status(float(desk.equity(acc, px["mid"])), pnl["today_pnl_usd"],
+                                                   use_equity=False)
+                if daily["stopped"] and desk.open_orders():
+                    desk.cancel(secret=secret, live_ok=True, reason="daily loss stop")
+            exits = desk.check_exits(secret=secret, exit_ok=True, now=now)
+            return {"ran": True, "exits": exits, "daily": daily, "drawdown": dd}
+
+    st["monitor_tick"] = monitor_tick
+
+    @app.on_event("startup")
+    def _start_monitor():
+        poll = float(settings.stellar_exit_poll_seconds or 0)
+        if poll <= 0 or st.get("_monitor_thread"):
+            return
+        stop = threading.Event()
+
+        def loop():
+            while not stop.wait(poll):
+                try:
+                    res = monitor_tick()
+                    for e in (res.get("exits") or []):
+                        audit({"result": "stellar_exit_tick", **{k: e.get(k) for k in ("position", "reason", "ok", "tx_hash", "error")}})
+                except Exception as e:  # noqa: BLE001 - keep monitoring; log the type only
+                    audit({"result": "stellar_monitor_error", "error": type(e).__name__})
+
+        t = threading.Thread(target=loop, name="stellar-exit-monitor", daemon=True)
+        st["_monitor_thread"], st["_monitor_stop"] = t, stop
+        t.start()
+
+    @app.on_event("shutdown")
+    def _stop_monitor():
+        ev = st.get("_monitor_stop")
+        if ev:
+            ev.set()
+
     def _snapshot(desk, refresh: bool = True) -> dict:
         out = {"network": _net(), "mode": _mode_label(), "kill_switch": stellar_guard.kill_engaged(),
                "stellar_armed": st["stellar_armed"], "stellar_testnet_armed": st["stellar_testnet_armed"],
@@ -549,9 +682,10 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
                 desk.refresh()
             px = desk.prices()
             acc = desk.h.account(desk.public)
+            pnl = desk.pnl(px)
             data = desk.ledger.load()
-            pnl = pnl_summary(data, px["mid"])
             out["pnl"] = pnl
+            out["drawdown"] = _drawdown(pnl)
             out["prices"] = {k: (float(v) if v is not None else None) for k, v in px.items()}
             if acc:
                 b = dex_balances(acc, _net())
@@ -567,10 +701,16 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
             out["error"] = f"Horizon: {e}"
             data = desk.ledger.load()
         out["orders"] = list(reversed(data["orders"]))[:50]
+        pos = data.get("positions") or []
+        out["positions"] = ([p for p in pos if p.get("status") == "open"] +
+                            list(reversed([p for p in pos if p.get("status") != "open"]))[:20])
+        out["limits"]["max_drawdown_usd"] = settings.stellar_max_drawdown_usd
+        out["monitor_seconds"] = settings.stellar_exit_poll_seconds
         out["fills"] = list(reversed(data["fills"]))[:50]
         return out
 
     @app.post("/stellar/orders", dependencies=[Depends(require_auth)])
+    @locked
     def stellar_orders(body: StellarOrderIn):
         sym = body.symbol.strip().upper().replace("_", "-").replace("/", "-")
         if sym not in {"XLM", "XLM-USDC", "USDC", "USDC-XLM"}:
@@ -643,8 +783,12 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
             entry = px["ask"] if body.side == "buy" else px["bid"]
             if not entry:
                 raise Blocked("no_book", "The XLM/USDC order book has no price on that side right now.")
-            data = desk.ledger.load()
-            pnl = pnl_summary(data, px["mid"])
+            pnl = desk.pnl(px)
+            dd = _drawdown(pnl)
+            if dd and dd["breached"]:
+                _kill_and_flatten(desk, "drawdown_cap")
+                raise Blocked("drawdown_cap", f"Drawdown since arming ${dd['since_arm_loss_usd']:.2f} hit the "
+                                              f"${dd['limit_usd']:.2f} cap: kill switch latched and positions flattened.")
             bal = dex_balances(acc, net)
             equity = float(desk.equity(acc, px["mid"]))
             open_offers = desk.h.account_offers(desk.public)
@@ -690,6 +834,8 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
                                slippage_pct=slip, limit_price=limit_price, secret=st.get("bot_secret") or "",
                                live_ok=_live_ok(), meta={"client_ref": body.client_ref, "queen": qcall,
                                                           "risk": risk_status,
+                                                          "max_hold_s": (body.max_hold_s if body.max_hold_s is not None
+                                                                         else settings.stellar_max_hold_seconds),
                                                           "plan": {"units": plan["units"],
                                                                    "notional_usd": plan["notional_usd"],
                                                                    "stop": body.stop, "target": body.target}})
@@ -706,10 +852,12 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
                 "symbol": "XLM-USDC", "plan": plan, "order": order}
 
     @app.get("/stellar/orders", dependencies=[Depends(require_auth)])
+    @locked
     def stellar_orders_list(refresh: bool = True):
         return sanitize_out(_snapshot(_desk(), refresh=refresh))
 
     @app.post("/stellar/orders/{order_id}/cancel", dependencies=[Depends(require_auth)])
+    @locked
     def stellar_order_cancel(order_id: str):
         desk = _desk()
         if desk is None:
@@ -727,6 +875,7 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
         return res
 
     @app.post("/stellar/cancel-all", dependencies=[Depends(require_auth)])
+    @locked
     def stellar_cancel_all():
         desk = _desk()
         if desk is None:
@@ -739,21 +888,22 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
             raise _blocked(e.code, str(e))
 
     @app.post("/stellar/kill", dependencies=[Depends(require_auth)])
+    @locked
     def stellar_kill(body: StellarKillIn):
-        """Kill switch: latch (no new orders anywhere), disarm, cancel every open bot offer."""
+        """Kill switch: latch (no new orders anywhere), disarm, cancel every open bot offer, and
+        market-sell bot-bought XLM back to USDC (reserve kept)."""
         stellar_guard.engage_kill(body.reason or "Live session kill switch")
-        _disarm()
-        out = {"ok": True, "kill_switch": True, "disarmed": True, "cancel": None,
-               "release": "python -m bridge release-kill (on this machine)"}
-        desk = _desk()
-        if desk is not None and _cancel_ok():
-            try:
-                out["cancel"] = desk.cancel(secret=st.get("bot_secret") or "", live_ok=True, reason="kill switch")
-            except (OrderError, httpx.HTTPError) as e:
-                out["cancel"] = {"ok": False, "error": str(e)}
-        audit({"result": "stellar_kill", "cancelled": (out["cancel"] or {}).get("cancelled")})
-        return out
+        return _kill_and_flatten(_desk(), "kill_switch")
 
+    @app.post("/stellar/monitor/tick", dependencies=[Depends(require_auth)])
+    def stellar_monitor_tick():
+        """Run one exit-monitor pass now (the background thread does this every few seconds)."""
+        try:
+            return monitor_tick()
+        except OrderError as e:
+            raise _blocked(e.code, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Horizon: {e}")
 
     # expose disarm for idle expiry in require_auth
     st["_disarm"] = _disarm

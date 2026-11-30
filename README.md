@@ -224,6 +224,18 @@ to unlock a session, fund a dedicated bot account, or arm Live session.
    cancels resting offers and refuses new orders until the next UTC day. **Kill switch** (button or
    `POST /stellar/kill`) cancels every open bot offer, disarms, and latches until
    `python -m bridge release-kill`. Logout or idle disarms; with no unlocked session nothing is submitted.
+   **Automatic exits.** Every bot buy becomes a position carrying the Queen plan's stop and target (and an
+   optional max hold: `max_hold_s` per order or `STELLAR_MAX_HOLD_SECONDS`). While the bridge runs, an exit
+   monitor polls Horizon every `STELLAR_EXIT_POLL_SECONDS` (12 s) and market-sells a position
+   (`pathPaymentStrictSend`, same slippage floor and 2% price check; a refused exit is retried next tick)
+   when the bid reaches the stop or target, or the hold time runs out. Exits only reduce risk, so they keep
+   running after the daily loss stop latches, after logout/idle disarm and after the kill switch (on
+   mainnet only with `ALPHA_HIVE_ALLOW_LIVE=1`). The **kill switch flattens**: it cancels offers and
+   market-sells the XLM the bot bought back to USDC, keeping the XLM reserve. The daily loss stop counts
+   realized and unrealized P&L of bot positions, a carried-over position measured from the start-of-UTC-day
+   price (Horizon daily aggregation) and a new one from its entry; deposits, withdrawals and conversions are
+   ignored. A **drawdown cap** (`STELLAR_MAX_DRAWDOWN_USD`, default $10 of loss since arming) latches the kill
+   switch and flattens. `POST /stellar/monitor/tick` runs one monitor pass on demand.
    Orders, fills, P&L and the ledger live in `bridge/state/stellar_ledger_<network>.json` (no secrets);
    `GET /stellar/orders` returns them with stellar.expert transaction links.
    Tests: `python -m pytest -q tests/test_stellar_orders.py` (mocked Horizon) and the opt-in real testnet

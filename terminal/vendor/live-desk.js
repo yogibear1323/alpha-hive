@@ -57,7 +57,8 @@
     d.appendChild(el("h3", null, "Live orders · XLM/USDC on the Stellar DEX"));
     d.appendChild(el("p", { class: "stellar-note" },
       "Orders are signed by the dedicated bot account on the local bridge, never by this page or your Alpha Hive key. " +
-      "Risk must approve every call; the $25 position cap, $5 daily loss stop and kill switch live in the bridge."));
+      "Risk must approve every call; the $25 position cap, $5 daily loss stop, drawdown cap and kill switch live in the bridge. " +
+      "The bridge watches each position and market-sells it at its stop, target or max hold."));
     d.appendChild(el("div", { class: "desk-kpis", id: "deskKpis" }));
     var bar = el("div", { class: "lossbar", id: "deskLossBar", role: "img", "aria-label": "Daily loss used" });
     bar.appendChild(el("span", { id: "deskLossFill", style: "width:0%" }));
@@ -69,6 +70,8 @@
     acts.appendChild(r); acts.appendChild(ca); acts.appendChild(k);
     d.appendChild(acts);
     d.appendChild(el("p", { class: "stellar-stat", id: "deskStat", role: "status" }));
+    d.appendChild(el("h3", null, "Positions · automatic stop / target exits"));
+    d.appendChild(el("div", { class: "tbl", id: "deskPositions" }));
     d.appendChild(el("h3", null, "Open offers"));
     d.appendChild(el("div", { class: "tbl", id: "deskOpen" }));
     d.appendChild(el("h3", null, "Submitted orders"));
@@ -115,9 +118,20 @@
     kv("Today P&L", money(pnl.today_pnl_usd));
     kv("Position", num(pnl.net_xlm, 2) + " XLM (" + money(pnl.position_usd) + " of " + money(lim.max_position_usd || 25) + ")");
     if (s.balances) kv("Bot balance", num(s.balances.usdc, 2) + " USDC · " + num(s.balances.xlm, 2) + " XLM");
+    if (s.drawdown) kv("Drawdown since arming", money(s.drawdown.since_arm_loss_usd) + " of " + money(s.drawdown.limit_usd));
     if (s.kill_switch) kv("Kill switch", "ON");
     var f = $("deskLossFill"); if (f) f.style.width = Math.min(100, cap > 0 ? used / cap * 100 : 0).toFixed(0) + "%";
     var bar = $("deskLossBar"); if (bar) bar.setAttribute("aria-label", "Daily loss used " + money(used) + " of " + money(cap));
+    var REASON = { stop: "stop hit", target: "target hit", max_hold: "max hold", kill_switch: "kill switch",
+      drawdown_cap: "drawdown cap", queen_sell: "Queen SELL" };
+    table($("deskPositions"), ["Opened", "XLM open", "Entry", "Stop", "Target", "Max hold", "Status", "Exit", "Exit tx"],
+      (s.positions || []).slice(0, 20).map(function (p) {
+        var stc = el("span", { class: p.status === "open" ? "s-open" : "s-filled" },
+          p.status === "open" ? (p.exit_error ? "open · exit retrying: " + p.exit_error : "open") : "closed");
+        var reason = p.exit_reason ? (REASON[p.exit_reason] || p.exit_reason) + (p.exit_price ? " @ " + p.exit_price : "") : "-";
+        return [when(p.opened_ts), p.xlm_open, p.entry, p.stop, p.target, p.max_hold_until ? when(p.max_hold_until) : "-",
+          stc, reason, txCell(p.exit_link, p.exit_tx)];
+      }));
     var orders = s.orders || [];
     var openRows = orders.filter(function (o) { return o.status === "open" || o.status === "partial"; }).map(function (o) {
       var b = el("button", { class: "btn ghost sm", type: "button" }, "Cancel");
@@ -129,9 +143,10 @@
     var known = {}; orders.forEach(function (o) { if (o.offer_id) known[o.offer_id] = 1; });
     (s.open_offers || []).forEach(function (x) { if (!known[x.id]) openRows.push([x.id, "sell " + x.selling + " for " + x.buying, x.amount, x.price, "open (external)", "-", ""]); });
     table($("deskOpen"), ["Offer", "Side", "Amount", "Price", "Status", "Tx", ""], openRows);
-    table($("deskOrders"), ["Time", "Side", "Type", "XLM", "Price", "Filled XLM", "Status", "Tx"], orders.slice(0, 20).map(function (o) {
+    table($("deskOrders"), ["Time", "Side", "Type", "XLM", "Price", "Filled XLM", "Status", "Why", "Tx"], orders.slice(0, 20).map(function (o) {
       var st = el("span", { class: "s-" + o.status }, o.status + (o.error ? " · " + o.error : ""));
-      return [when(o.ts), o.side, o.type, o.xlm, o.price, o.filled_xlm, st, txCell(o.tx_link, o.tx_hash)];
+      var why = o.reason ? "exit: " + (REASON[o.reason] || o.reason) : (o.queen ? "Queen " + o.queen : "");
+      return [when(o.ts), o.side, o.type, o.xlm, o.price, o.filled_xlm, st, why, txCell(o.tx_link, o.tx_hash)];
     }));
     table($("deskFills"), ["Time", "Side", "XLM", "USDC", "Price"], (s.fills || []).slice(0, 20).map(function (x) {
       return [when(x.ts), x.side, x.xlm, x.usdc, x.price];
@@ -160,12 +175,14 @@
       .catch(function (e) { stat(e.message || String(e), "err"); });
   }
   function kill() {
-    if (!window.confirm("Engage the kill switch? It cancels every open bot offer, disarms Live session and blocks new orders until you release it on this machine (python -m bridge release-kill).")) return;
+    if (!window.confirm("Engage the kill switch? It cancels every open bot offer, market-sells the XLM the bot bought back to USDC, disarms Live session and blocks new orders until you release it on this machine (python -m bridge release-kill).")) return;
     stat("Kill switch engaging…", "warn");
     call("/stellar/kill", { method: "POST", body: JSON.stringify({ reason: "terminal kill switch" }) })
       .then(function (r) {
         var n = r.cancel && r.cancel.cancelled ? r.cancel.cancelled.length : 0;
-        stat("Kill switch ON · Live disarmed · " + n + " offer(s) cancelled. Release with python -m bridge release-kill.", "err");
+        var fl = r.flatten || {};
+        var sold = fl.ok ? (fl.sold_xlm || "0") + " XLM sold" : "flatten pending: " + (fl.error || "retrying");
+        stat("Kill switch ON · Live disarmed · " + n + " offer(s) cancelled · " + sold + ". Release with python -m bridge release-kill.", "err");
         if ($("liveArmStat")) $("liveArmStat").textContent = "Kill switch ON. Live disarmed.";
         return refresh();
       })

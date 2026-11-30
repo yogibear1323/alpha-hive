@@ -125,6 +125,15 @@ class Horizon:
         body = self._get("/paths/strict-send", params) or {}
         return ((body.get("_embedded") or {}).get("records")) or []
 
+    def day_open(self, day_start_ms: int):
+        """Open price (USDC per XLM) of the UTC day from Horizon trade aggregations, or None."""
+        body = self._get("/trade_aggregations", {
+            "base_asset_type": "native", "counter_asset_type": "credit_alphanum4", "counter_asset_code": "USDC",
+            "counter_asset_issuer": usdc_issuer(self.network), "start_time": int(day_start_ms),
+            "end_time": int(day_start_ms) + 86_400_000, "resolution": 86_400_000, "limit": 1}) or {}
+        recs = ((body.get("_embedded") or {}).get("records")) or []
+        return dec(recs[0].get("open")) if recs else None
+
     def submit(self, xdr: str) -> dict:
         from stellar_sdk import Server
         from stellar_sdk.exceptions import BadRequestError, BaseHorizonError
@@ -251,6 +260,8 @@ class Ledger:
             d = {}
         d.setdefault("orders", [])
         d.setdefault("fills", [])
+        d.setdefault("positions", [])
+        d.setdefault("day_open", {})
         return d
 
     def save(self, d: dict) -> None:
@@ -274,55 +285,132 @@ class Ledger:
                 return o
         return None
 
-    def add_fill(self, fill: dict) -> bool:
+    def add_fill(self, fill: dict, alloc: list | None = None, reason: str = "queen_sell") -> bool:
+        """Record a fill. A buy opens or grows the position for its order; a sell closes
+        positions (the `alloc` position ids first, otherwise oldest first)."""
         d = self.load()
         if any(f.get("key") == fill["key"] for f in d["fills"]):
             return False
         d["fills"].append(fill)
+        order = None
         for o in d["orders"]:
             if o["id"] == fill.get("order_id"):
+                order = o
                 o["filled_xlm"] = amt(dec(o.get("filled_xlm"), Decimal(0)) + dec(fill["xlm"]))
                 o["filled_usdc"] = amt(dec(o.get("filled_usdc"), Decimal(0)) + dec(fill["usdc"]))
+        x = dec(fill.get("xlm"), Decimal(0))
+        if x > 0 and fill.get("side") == "buy" and order is not None:
+            _grow_position(d, order, fill)
+        elif x > 0 and fill.get("side") == "sell":
+            _close_positions(d, fill, alloc, reason)
         self.save(d)
         return True
 
+    def update_position(self, pos_id: str, **changes) -> None:
+        d = self.load()
+        for p in d["positions"]:
+            if p["id"] == pos_id:
+                p.update(changes)
+        self.save(d)
 
-def make_fill(order_id: str, key: str, side: str, xlm, usdc, fee_stroops: int = 0, ts: float | None = None) -> dict:
+
+def _grow_position(d: dict, order: dict, fill: dict) -> None:
+    pid = "p-" + order["id"]
+    plan = order.get("plan") or {}
+    x, u = dec(fill["xlm"], Decimal(0)), dec(fill["usdc"], Decimal(0))
+    pos = next((p for p in d["positions"] if p["id"] == pid), None)
+    if pos is None:
+        hold = int(order.get("max_hold_s") or 0)
+        pos = {"id": pid, "order_id": order["id"], "network": order.get("network"), "opened_ts": fill["ts"],
+               "opened_day": fill["day"], "xlm": "0", "cost_usdc": "0", "xlm_open": "0", "entry": None,
+               "stop": plan.get("stop"), "target": plan.get("target"),
+               "max_hold_until": (fill["ts"] + hold) if hold > 0 else None,
+               "status": "open", "closes": [], "exit_reason": None, "exit_error": None}
+        d["positions"].append(pos)
+    pos["xlm"] = amt(dec(pos["xlm"]) + x)
+    pos["cost_usdc"] = amt(dec(pos["cost_usdc"]) + u)
+    pos["xlm_open"] = amt(dec(pos["xlm_open"]) + x)
+    pos["entry"] = amt(dec(pos["cost_usdc"]) / dec(pos["xlm"])) if dec(pos["xlm"]) > 0 else None
+    pos["status"] = "open"
+
+
+def _close_positions(d: dict, fill: dict, alloc: list | None, reason: str) -> None:
+    left = dec(fill["xlm"], Decimal(0))
+    price = dec(fill.get("price"), Decimal(0))
+    opened = [p for p in d["positions"] if p.get("status") == "open"]
+    if alloc:
+        order_ids = list(alloc)
+        opened = sorted(opened, key=lambda p: (order_ids.index(p["id"]) if p["id"] in order_ids else 10**6,
+                                               p["opened_ts"]))
+    else:
+        opened = sorted(opened, key=lambda p: p["opened_ts"])
+    for p in opened:
+        if left <= 0:
+            break
+        take = min(left, dec(p["xlm_open"], Decimal(0)))
+        if take <= 0:
+            continue
+        left -= take
+        p["closes"].append({"ts": fill["ts"], "day": fill["day"], "xlm": amt(take), "price": amt(price),
+                            "reason": reason, "tx_hash": fill.get("tx_hash"), "tx_link": fill.get("tx_link")})
+        p["xlm_open"] = amt(dec(p["xlm_open"]) - take)
+        if dec(p["xlm_open"]) <= D7:
+            p.update(status="closed", xlm_open="0", exit_reason=reason, closed_ts=fill["ts"],
+                     exit_price=amt(price), exit_tx=fill.get("tx_hash"), exit_link=fill.get("tx_link"),
+                     exit_error=None)
+
+
+def make_fill(order_id: str, key: str, side: str, xlm, usdc, fee_stroops: int = 0, ts: float | None = None,
+              tx_hash: str | None = None, network: str | None = None) -> dict:
     ts = ts if ts is not None else time.time()
     xlm, usdc = dec(xlm, Decimal(0)), dec(usdc, Decimal(0))
     price = (usdc / xlm) if xlm > 0 else Decimal(0)
     return {"key": key, "order_id": order_id, "ts": round(ts, 3), "day": utc_day(ts), "side": side,
             "xlm": amt(xlm), "usdc": amt(usdc), "price": amt(price),
-            "fee_xlm": amt(Decimal(int(fee_stroops or 0)) / Decimal(10**7))}
+            "fee_xlm": amt(Decimal(int(fee_stroops or 0)) / Decimal(10**7)),
+            "tx_hash": tx_hash, "tx_link": tx_link(network, tx_hash) if (tx_hash and network) else None}
 
 
-def pnl_summary(ledger_data: dict, mid: Decimal | None, day: str | None = None) -> dict:
-    """Mark-to-market P&L from recorded fills (buys and sells of XLM against USDC), fees included."""
+def day_start_ts(day: str) -> float:
+    return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def pnl_summary(ledger_data: dict, mark: Decimal | None, day: str | None = None,
+                day_open: Decimal | None = None) -> dict:
+    """Position P&L for the bot's own trades. Deposits, withdrawals and conversions are not trades.
+
+    * total: realized (closes vs entry) + unrealized (open XLM marked at `mark` vs entry).
+    * today: each lot is measured from the later of its entry and the start-of-UTC-day price, so a
+      position carried over from yesterday counts today's move only, and a lot opened today counts
+      from its entry. Closes earlier than today are ignored for today.
+    """
     day = day or utc_day()
-    m = mid or Decimal(0)
-    net_xlm = Decimal(0)
-    cash = Decimal(0)
-    today = Decimal(0)
-    fees_usd = Decimal(0)
-    for f in ledger_data.get("fills") or []:
-        x, u, fee = dec(f.get("xlm"), Decimal(0)), dec(f.get("usdc"), Decimal(0)), dec(f.get("fee_xlm"), Decimal(0))
-        if f.get("side") == "buy":
-            net_xlm += x
-            cash -= u
-            leg = x * m - u
-        else:
-            net_xlm -= x
-            cash += u
-            leg = u - x * m
-        leg -= fee * m
-        cash -= fee * m
-        fees_usd += fee * m
-        if f.get("day") == day:
-            today += leg
-    total = cash + net_xlm * m
+    m = mark or Decimal(0)
+    d0 = day_start_ts(day)
+    net_xlm = realized = unrealized = today = Decimal(0)
+    open_n = 0
+    for p in ledger_data.get("positions") or []:
+        entry = dec(p.get("entry"), Decimal(0))
+        carried = float(p.get("opened_ts") or 0) < d0
+        ref_today = (day_open or entry) if carried else entry
+        for c in p.get("closes") or []:
+            q, px = dec(c.get("xlm"), Decimal(0)), dec(c.get("price"), Decimal(0))
+            realized += q * (px - entry)
+            if c.get("day") == day:
+                today += q * (px - ref_today)
+        q_open = dec(p.get("xlm_open"), Decimal(0))
+        if q_open > 0 and p.get("status") == "open":
+            open_n += 1
+            net_xlm += q_open
+            if m:
+                unrealized += q_open * (m - entry)
+                today += q_open * (m - ref_today)
+    total = realized + unrealized
     return {"net_xlm": float(round(net_xlm, 7)), "position_usd": float(round(net_xlm * m, 4)),
-            "today_pnl_usd": float(round(today, 4)), "total_pnl_usd": float(round(total, 4)),
-            "fees_usd": float(round(fees_usd, 4)), "mid": float(m) if m else None, "day": day}
+            "open_positions": open_n, "realized_usd": float(round(realized, 4)),
+            "unrealized_usd": float(round(unrealized, 4)), "today_pnl_usd": float(round(today, 4)),
+            "total_pnl_usd": float(round(total, 4)), "mid": float(m) if m else None,
+            "day": day, "day_open": float(day_open) if day_open else None}
 
 
 # ---------------------------------------------------------------- transaction builders
@@ -413,14 +501,16 @@ class Desk:
 
     # -- placing --
     def place(self, *, side: str, units: Decimal, order_type: str, entry: Decimal, slippage_pct: float,
-              limit_price: Decimal | None, secret: str, live_ok: bool, meta: dict) -> dict:
+              limit_price: Decimal | None, secret: str, live_ok: bool, meta: dict,
+              exit_alloc: list | None = None, exit_reason: str | None = None) -> dict:
         acc = self.account()
         seq = acc["sequence"]
         order_id = uuid.uuid4().hex[:12]
         rec = {"id": order_id, "ts": round(time.time(), 3), "network": self.network, "side": side,
                "type": order_type, "status": "submitting", "xlm": amt(units), "price": None,
                "tx_hash": None, "tx_link": None, "offer_id": None, "filled_xlm": "0", "filled_usdc": "0",
-               "error": None, **{k: v for k, v in meta.items() if k in ("client_ref", "queen", "risk", "plan")}}
+               "error": None, "reason": exit_reason,
+               **{k: v for k, v in meta.items() if k in ("client_ref", "queen", "risk", "plan", "max_hold_s")}}
         slip = Decimal(str(slippage_pct))
         if order_type == "market":
             if side == "buy":
@@ -472,13 +562,16 @@ class Desk:
                 xlm_got, usdc_paid = parsed["xlm_in"], dec(rec["send_amount"])
             else:
                 xlm_got, usdc_paid = dec(rec["send_amount"]), parsed["usdc_in"]
-            self.ledger.add_fill(make_fill(order_id, f"{res.get('hash')}:0", side, xlm_got, usdc_paid, fee))
+            self.ledger.add_fill(make_fill(order_id, f"{res.get('hash')}:0", side, xlm_got, usdc_paid, fee,
+                                           tx_hash=res.get("hash"), network=self.network),
+                                 alloc=exit_alloc, reason=exit_reason or "queen_sell")
             status = "filled"
         else:
             if parsed["claims"]:
                 xlm_amt = parsed["xlm_in"] if side == "buy" else parsed["xlm_out"]
                 usdc_amt = parsed["usdc_out"] if side == "buy" else parsed["usdc_in"]
-                self.ledger.add_fill(make_fill(order_id, f"{res.get('hash')}:0", side, xlm_amt, usdc_amt, fee))
+                self.ledger.add_fill(make_fill(order_id, f"{res.get('hash')}:0", side, xlm_amt, usdc_amt, fee,
+                                               tx_hash=res.get("hash"), network=self.network))
             if parsed["offer_id"] and parsed["offer_effect"] != "deleted":
                 status = "partial" if parsed["claims"] else "open"
             else:
@@ -486,8 +579,114 @@ class Desk:
         rec = self.ledger.update_order(order_id, status=status, offer_id=parsed["offer_id"],
                                        fee_xlm=amt(Decimal(fee) / Decimal(10**7))) or rec
         self.audit({"result": "stellar_order_submitted", "order_id": order_id, "side": side, "type": order_type,
-                    "status": status, "tx_hash": res.get("hash"), "offer_id": parsed["offer_id"]})
+                    "status": status, "tx_hash": res.get("hash"), "offer_id": parsed["offer_id"],
+                    "reason": exit_reason})
         return rec
+
+    # -- positions, P&L and exits --
+    def open_positions(self) -> list:
+        return [p for p in self.ledger.load()["positions"] if p.get("status") == "open"
+                and dec(p.get("xlm_open"), Decimal(0)) > 0]
+
+    def day_open_price(self, day: str | None = None, fallback=None):
+        """Start-of-UTC-day XLM price: Horizon's daily aggregation open, cached per day in the ledger."""
+        day = day or utc_day()
+        d = self.ledger.load()
+        if d["day_open"].get(day):
+            return dec(d["day_open"][day])
+        price = None
+        try:
+            fn = getattr(self.h, "day_open", None)
+            price = fn(int(day_start_ts(day) * 1000)) if fn else None
+        except Exception:  # noqa: BLE001 - fall back to the first price seen today
+            price = None
+        price = price or fallback
+        if price:
+            d["day_open"][day] = amt(price)
+            self.ledger.save(d)
+        return price
+
+    def pnl(self, px: dict | None = None) -> dict:
+        px = px or self.prices()
+        mark = px.get("mid")
+        return pnl_summary(self.ledger.load(), mark, day_open=self.day_open_price(fallback=mark))
+
+    def exit_positions(self, positions: list, reason: str, *, secret: str, exit_ok: bool,
+                       slippage_pct: float = 0.5, px: dict | None = None) -> dict:
+        """Market-sell the open XLM of `positions` back to USDC (one pathPaymentStrictSend).
+
+        Never sells below reserve + fee buffer. Same slippage floor and price-impact check as entries.
+        """
+        positions = [p for p in positions if dec(p.get("xlm_open"), Decimal(0)) > 0]
+        if not positions:
+            return {"ok": True, "sold_xlm": "0", "order": None}
+        px = px or self.prices()
+        bid = px.get("bid")
+        if not bid:
+            raise OrderError("no_book", "No bid in the XLM/USDC book: exit retried next tick.")
+        want = sum((dec(p["xlm_open"]) for p in positions), Decimal(0))
+        spare = balances(self.account(), self.network)["xlm_spendable"]
+        qty = min(want, spare).quantize(D7, rounding=ROUND_DOWN)
+        if qty <= 0:
+            raise OrderError("no_spare_xlm", "The bot holds no spare XLM above reserve to sell.")
+        rec = self.place(side="sell", units=qty, order_type="market", entry=bid, slippage_pct=slippage_pct,
+                         limit_price=None, secret=secret, live_ok=exit_ok,
+                         meta={"client_ref": f"exit-{reason}", "queen": "EXIT", "risk": "exit"},
+                         exit_alloc=[p["id"] for p in positions], exit_reason=reason)
+        if rec.get("status") == "failed":
+            for p in positions:
+                self.ledger.update_position(p["id"], exit_error=rec.get("error"))
+            return {"ok": False, "order": rec, "error": rec.get("error")}
+        if qty < want:   # reserve kept some XLM back: close the remainder on the books as unsellable
+            for p in self.open_positions():
+                if p["id"] in {x["id"] for x in positions}:
+                    self.ledger.update_position(p["id"], exit_error="part kept for the XLM reserve")
+        return {"ok": True, "order": rec, "sold_xlm": amt(qty)}
+
+    def triggers(self, px: dict, now: float | None = None) -> list:
+        """Which open positions hit their stop, target or max hold at the current bid."""
+        now = now if now is not None else time.time()
+        bid = px.get("bid")
+        hits = []
+        for p in self.open_positions():
+            stop, target = dec(p.get("stop")), dec(p.get("target"))
+            why = None
+            if bid and stop and bid <= stop:
+                why = "stop"
+            elif bid and target and bid >= target:
+                why = "target"
+            elif p.get("max_hold_until") and now >= float(p["max_hold_until"]):
+                why = "max_hold"
+            if why:
+                hits.append((p, why))
+        return hits
+
+    def check_exits(self, *, secret: str, exit_ok: bool, now: float | None = None) -> list:
+        self.refresh()
+        px = self.prices()
+        done = []
+        for p, why in self.triggers(px, now):
+            try:
+                res = self.exit_positions([p], why, secret=secret, exit_ok=exit_ok, px=px)
+                done.append({"position": p["id"], "reason": why, "ok": res.get("ok"),
+                             "tx_hash": (res.get("order") or {}).get("tx_hash"), "error": res.get("error")})
+            except OrderError as e:
+                self.ledger.update_position(p["id"], exit_error=str(e))
+                done.append({"position": p["id"], "reason": why, "ok": False, "error": str(e)})
+        return done
+
+    def flatten(self, *, secret: str, exit_ok: bool, reason: str = "kill_switch") -> dict:
+        """Cancel every open offer, then market-sell all bot-bought XLM back to USDC."""
+        out = {"cancel": None, "exit": None}
+        out["cancel"] = self.cancel(secret=secret, live_ok=exit_ok, reason=reason)
+        self.refresh()
+        try:
+            out["exit"] = self.exit_positions(self.open_positions(), reason, secret=secret, exit_ok=exit_ok)
+        except OrderError as e:
+            for p in self.open_positions():
+                self.ledger.update_position(p["id"], exit_error=str(e))
+            out["exit"] = {"ok": False, "error": str(e)}
+        return out
 
     # -- status --
     def refresh(self) -> list:

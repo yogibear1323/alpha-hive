@@ -85,6 +85,9 @@ class Settings:
     stellar_network: str = "testnet"
     stellar_limits: Limits = field(default_factory=Limits)
     dotenv_path: Path | None = None
+    stellar_max_drawdown_usd: float = 10.0      # loss since arming that latches the kill switch
+    stellar_exit_poll_seconds: float = 12.0     # exit monitor cadence; 0 disables the thread
+    stellar_max_hold_seconds: int = 0           # default max hold per position; 0 = off
 
     host = "127.0.0.1"   # never bind to anything else
 
@@ -216,6 +219,15 @@ def load_settings(env: dict | None = None, dotenv_path: Path | None = BRIDGE_DIR
     if stellar_limits.account_max_leverage > 1.0:
         raise SettingsError("STELLAR_ACCOUNT_MAX_LEVERAGE cannot exceed 1 (spot only)")
     stellar_limits = stellar_limits.validate()
+    dd = _num(env, "STELLAR_MAX_DRAWDOWN_USD", 10.0)
+    if not (0 < dd <= 1000):
+        raise SettingsError("STELLAR_MAX_DRAWDOWN_USD must be in (0, 1000]")
+    poll = _num(env, "STELLAR_EXIT_POLL_SECONDS", 12.0)
+    if poll != 0 and not (3 <= poll <= 300):
+        raise SettingsError("STELLAR_EXIT_POLL_SECONDS must be 0 (off) or 3..300")
+    hold = _num(env, "STELLAR_MAX_HOLD_SECONDS", 0, int)
+    if hold < 0:
+        raise SettingsError("STELLAR_MAX_HOLD_SECONDS must be >= 0")
 
     token = (env.get("BRIDGE_TOKEN") or "").strip()
     generated = False
@@ -243,4 +255,5 @@ def load_settings(env: dict | None = None, dotenv_path: Path | None = BRIDGE_DIR
                     stellar_bot_public_key=(env.get("STELLAR_BOT_PUBLIC_KEY") or "").strip(),
                     stellar_withdraw_allowlist=(env.get("STELLAR_WITHDRAW_ALLOWLIST") or "").strip(),
                     stellar_network=stellar_net, stellar_limits=stellar_limits,
-                    dotenv_path=Path(dotenv_path) if dotenv_path else None)
+                    dotenv_path=Path(dotenv_path) if dotenv_path else None,
+                    stellar_max_drawdown_usd=dd, stellar_exit_poll_seconds=poll, stellar_max_hold_seconds=hold)
