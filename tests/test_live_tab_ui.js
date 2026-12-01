@@ -154,6 +154,20 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     await page.close();
   });
 
+  it("mirrors the Stellar wallet box (looked-up address, Public network) when no key is signed in", async () => {
+    const { page, seen } = await open("?mode=live");
+    await page.waitForFunction(() => window.AlphaHiveKeySession && typeof AlphaHiveKeySession.generateAccount === "function", null, { timeout: 15000 });
+    const addr = await page.evaluate(() => { const g = AlphaHiveKeySession.generateAccount({ network: "testnet" }); document.getElementById("stellarLookup").value = g.address; document.getElementById("stellarLookupBtn").click(); return g.address; });
+    await page.evaluate(() => { const c = document.getElementById("stellarTestnet"); c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); });
+    await page.waitForFunction(() => /Wallet box account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    assert.match(await page.textContent("#lvAcct"), /Testnet/);
+    await page.evaluate(() => { const c = document.getElementById("stellarTestnet"); c.checked = false; c.dispatchEvent(new Event("change", { bubbles: true })); });
+    await page.waitForFunction(() => /Public network/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    assert.equal(await page.isVisible("#lvSignInBtn"), false);
+    assert.equal(seen.bridge, 0);
+    await page.close();
+  });
+
   it("Single run and Demo session still work as before", async () => {
     const { page, seen } = await open("");
     await page.click("#modeLive");

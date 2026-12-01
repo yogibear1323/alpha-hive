@@ -502,6 +502,8 @@
     fetchXlmUsd: fetchXlmUsd,
     mount: mount,
     getAddress: function () { return (state && state.address) || ""; },
+    getNetwork: function () { return state && state.network === "testnet" ? "testnet" : "public"; },
+    getSource: function () { return (state && state.source) || ""; },
     isConnected: function () { return !!(state && state.connected); },
     disconnect: function () { if (typeof onDisconnect === "function") onDisconnect(); },
     applyKeySession: applyKeySession,

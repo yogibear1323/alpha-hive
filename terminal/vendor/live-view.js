@@ -3,6 +3,7 @@
  * USD value for the account in use, read-only from Horizon:
  *   - the bridge bot account (public key from GET /setup/status) when the local bridge answers;
  *   - otherwise the signed-in Alpha Hive account, on its selected network;
+ *   - otherwise the account and network the Stellar wallet box is showing (wallet or lookup);
  *   - otherwise a Sign in button.
  * Below it, the start-the-bots controls stay visible. Until the local bridge is reachable and
  * unlocked they are disabled, with a one-line note on how to start it. This file holds no keys,
@@ -52,6 +53,14 @@
     if (k && k.isSignedIn && k.isSignedIn() && validG(k.address())) {
       return { address: k.address(), network: net(k.network && k.network()), source: "key" };
     }
+    /* Same account and network the Stellar wallet box is showing (connected wallet or looked-up
+     * address), so the Live session never disagrees with the box above it. Read-only. */
+    var w = window.AlphaHiveStellarWallet;
+    if (w && w.getAddress && validG(w.getAddress())) {
+      var tb = $("stellarTestnet");
+      var wn = tb ? (tb.checked ? "testnet" : "public") : (w.getNetwork ? w.getNetwork() : "public");
+      return { address: w.getAddress(), network: wn, source: "wallet" };
+    }
     return null;
   }
 
@@ -96,7 +105,7 @@
     if (sign) sign.hidden = true;
     var key = acct.source + ":" + acct.network + ":" + acct.address;
     if (key !== lastAcct) { text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—"); lastAcct = key; }
-    var who = acct.source === "bridge" ? "Bridge bot account" : "Alpha Hive account";
+    var who = acct.source === "bridge" ? "Bridge bot account" : acct.source === "wallet" ? "Wallet box account" : "Alpha Hive account";
     var netTxt = acct.network === "public" ? "Public network (real funds)" : "Testnet";
     var a = $("lvAcct");
     if (a) { a.textContent = who + " · " + short(acct.address) + " · " + netTxt; a.title = acct.address; }
@@ -115,6 +124,7 @@
       var bits = [];
       if (!b.funded) bits.push("Not on-chain yet: fund it with at least 1 XLM.");
       else if (!b.trust) bits.push("No USDC trustline yet.");
+      if (acct.network === "testnet" && !b.funded && acct.source !== "bridge") bits.push("This is the Testnet view. For real XLM, untick Testnet in the Stellar wallet box.");
       bits.push("Read-only from Horizon at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (p ? " · XLM-USD " + p.price.toFixed(4) + " from " + p.src : "") + ".");
       text("lvStat", bits.join(" "));
       return b;
@@ -171,6 +181,9 @@
     var rb = $("lvRunBtn");
     if (rb) rb.onclick = function () { var sb = $("startSess"); if (unlocked() && sb && !sb.disabled) sb.click(); };
     subscribe();
+    /* Repaint right away when the wallet box's Testnet checkbox or account changes. */
+    document.addEventListener("change", function (ev) { if (ev.target && ev.target.id === "stellarTestnet" && liveMode()) setTimeout(paint, 50); });
+    document.addEventListener("click", function (ev) { var t = ev.target; if (liveMode() && t && t.closest && t.closest("#stellarBox")) setTimeout(paint, 600); });
   }
   var subscribed = false;
   function subscribe() {
