@@ -14,6 +14,7 @@ const path = require("path");
 const ROOT = path.join(__dirname, "..", "terminal");
 const src = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
 const view = fs.readFileSync(path.join(ROOT, "vendor", "live-view.js"), "utf8");
+const convert = fs.readFileSync(path.join(ROOT, "vendor", "live-convert.js"), "utf8");
 
 describe("live tab source", () => {
   it("setMode('live') no longer returns early on the public site", () => {
@@ -45,6 +46,24 @@ describe("live tab source", () => {
     assert.match(view, /friendbot\.stellar.org\/\?addr=/);
     assert.match(view, /This is real money\./);
     assert.match(view, /Not funded yet/);
+  });
+  it("adds a Live session convert control for the bridge bot without changing wallet Convert or posting from live-view", () => {
+    assert.match(src, /vendor\/live-convert\.js/);
+    assert.match(src, /id="lvConvert"/);
+    assert.match(src, /id="lvConvQuote"/);
+    assert.match(src, /id="lvConvGo"/);
+    assert.match(src, /I understand this swaps real XLM/);
+    assert.match(src, /id="stellarConvertDlg"/);
+    assert.match(src, /id="stellarConvert"/);
+    assert.doesNotMatch(view, /method:\s*"POST"/);
+    assert.match(convert, /function call\(/);
+    assert.match(convert, /a\.call\(/);
+    assert.match(convert, /\/stellar\/convert/);
+    assert.match(convert, /\/stellar\/trustline/);
+    assert.match(convert, /signer:\s*"bot"/);
+    assert.match(convert, /I understand this swaps real XLM/);
+    assert.doesNotMatch(convert, /innerHTML/);
+    assert.doesNotMatch(convert, /\bsignXDR\b|localStorage|sessionStorage|bot_secret|\.secret\b/);
   });
 });
 
@@ -94,14 +113,19 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
         if (opts.bridge) return opts.bridge(route, u);
         return route.abort();
       }
-      if (u.hostname === "horizon-testnet.stellar.org" && u.pathname.startsWith("/accounts/")) {
+      if ((u.hostname === "horizon-testnet.stellar.org" || u.hostname === "horizon.stellar.org") && u.pathname.startsWith("/accounts/")) {
         seen.horizon.push(u.pathname);
         if (opts.horizonMissing) {
           return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ status: 404, title: "Resource Missing" }) });
         }
-        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balances: [
-          { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", balance: "45.5000000" },
-          { asset_type: "native", balance: "123.4567000" }] }) });
+        const issuer = u.hostname === "horizon.stellar.org"
+          ? "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+          : "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+        const bals = [{ asset_type: "native", balance: "123.4567000" }];
+        if (opts.horizonTrust !== false) {
+          bals.unshift({ asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: issuer, balance: "45.5000000" });
+        }
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balances: bals, subentry_count: bals.length - 1 }) });
       }
       if (u.hostname === "api.exchange.coinbase.com" && u.pathname === "/products/XLM-USD/ticker") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ price: "0.2500" }) });
@@ -125,6 +149,7 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.isVisible("#lvSignInBtn"), true);
     assert.equal(await page.isVisible("#lvBals"), false);
     assert.equal(await page.isVisible("#lvFund"), false);
+    assert.equal(await page.isVisible("#lvConvert"), false);
     assert.equal(await page.isVisible("#unlockOverlay"), false);
     const note = await page.textContent("#lvBridgeNote");
     assert.match(note, /python -m bridge/);
@@ -165,6 +190,7 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.match(await page.textContent("#lvAcct"), /Alpha Hive account .* Testnet/);
     assert.equal(await page.textContent("#lvFundAddr"), addr);
     assert.equal(await page.isVisible("#lvCopyAddr"), true);
+    assert.equal(await page.isVisible("#lvConvert"), false, "wallet/key accounts keep using the existing Convert dialog");
     assert.equal(await page.textContent("#lvFundNet"), "Testnet");
     assert.equal(await page.getAttribute("#lvFundNote a", "href"), "https://friendbot.stellar.org/?addr=" + addr);
     assert.match(await page.textContent("#lvFundNote"), /Testnet only, no cash value/);
@@ -181,7 +207,7 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     await page.waitForFunction(() => window.AlphaHiveKeySession && typeof AlphaHiveKeySession.generateAccount === "function", null, { timeout: 15000 });
     const addr = await page.evaluate(() => { const g = AlphaHiveKeySession.generateAccount({ network: "testnet" }); document.getElementById("stellarLookup").value = g.address; document.getElementById("stellarLookupBtn").click(); return g.address; });
     await page.evaluate(() => { const c = document.getElementById("stellarTestnet"); c.checked = true; c.dispatchEvent(new Event("change", { bubbles: true })); });
-    await page.waitForFunction(() => /Wallet box account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    await page.waitForFunction(() => /Wallet box account/.test(document.getElementById("lvAcct").textContent) && /Testnet/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
     assert.match(await page.textContent("#lvAcct"), /Testnet/);
     await page.evaluate(() => { const c = document.getElementById("stellarTestnet"); c.checked = false; c.dispatchEvent(new Event("change", { bubbles: true })); });
     await page.waitForFunction(() => /Public network/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
@@ -228,6 +254,9 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     await page.waitForFunction(() => document.body.classList.contains("live-session"));
     await page.waitForFunction(() => /Bridge bot account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
     assert.match(await page.textContent("#lvBridgeNote"), /Bridge connected\. Unlock/);
+    assert.equal(await page.isVisible("#lvConvert"), true);
+    assert.match(await page.textContent("#lvConvGate"), /Unlock the local session/);
+    assert.equal(await page.isDisabled("#lvConvQuote"), true);
     assert.equal(await page.isDisabled("#lvUnlockBtn"), false);
     assert.equal(await page.isDisabled("#deskKill"), true);
     await page.click("#lvUnlockBtn");
@@ -239,6 +268,9 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.isDisabled("#lvRunBtn"), false);
     assert.equal(await page.isDisabled("#liveTestnetBtn"), false);
     assert.equal(await page.isVisible("#liveArmBtn"), false, "mainnet arm stays hidden on testnet as before");
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    assert.equal(await page.isVisible("#lvConvert"), true);
+    assert.equal(await page.isDisabled("#lvConvGo"), true);
     assert.match((await page.textContent("#lvXlm")).replace(/,/g, ""), /123\.4567 XLM/);
     assert.equal(await page.textContent("#lvFundAddr"), BOT);
     assert.equal(await page.isVisible("#lvCopyAddr"), true);
@@ -258,6 +290,132 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.isVisible("#lvBals"), true);
     assert.equal(await page.textContent("#lvFundAddr"), addr);
     assert.equal(await page.isVisible("#lvCopyAddr"), true);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  function botKey() {
+    return "GBLGEMGXQ7EXAMPLEBOTACCOUNTAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".slice(0, 56).replace(/[^A-Z2-7]/g, "A");
+  }
+  function convertBridge(opts) {
+    opts = opts || {};
+    const BOT = opts.BOT || botKey();
+    const network = opts.network || "testnet";
+    const posts = [];
+    const HASH = "ab".repeat(32);
+    const state = { trust: !!opts.trust, funded: opts.funded !== false };
+    const bridge = (route, u) => {
+      const j = (o) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(o) });
+      let body = {};
+      try { body = route.request().postData() ? JSON.parse(route.request().postData()) : {}; } catch (e) {}
+      if (route.request().method() === "POST") posts.push({ path: u.pathname, body });
+      if (u.pathname === "/setup/status") return j({ ok: true, passphrase_set: true, bot_account: { public_key: BOT, network }, stellar_network: network, session_idle_seconds: 900 });
+      if (u.pathname === "/unlock") return j({ token: "t", expires_in: 900 });
+      if (u.pathname === "/session") return j({ bot_account: { public_key: BOT }, stellar_network: network });
+      if (u.pathname === "/stellar/account") return j({ funded: state.funded, xlm: "123.4567", usdc: state.trust ? "45.5" : "0" });
+      if (u.pathname === "/stellar/orders") return j({ mode: "OFF", network, orders: [], fills: [], open_offers: [], positions: [] });
+      if (u.pathname === "/stellar/trustline") {
+        if (!body.confirm) return j({ ok: true, needs_confirm: true, public_key: BOT });
+        state.trust = true;
+        return j({ ok: true, submitted: true, preview: false, network, public_key: BOT, result: { hash: HASH } });
+      }
+      if (u.pathname === "/stellar/convert") {
+        if (!body.confirm) return j({ ok: true, needs_confirm: true, dest_amount: "2.5000000", dest_min: "2.4875000", send_amount: body.send_amount, slippage_pct: 0.5 });
+        if (opts.previewOnly) return j({ ok: true, submitted: false, preview: true, network, public_key: BOT });
+        return j({ ok: true, submitted: true, preview: false, network, public_key: BOT, dest_min: "2.4875000", result: { hash: HASH }, direction: "xlm_to_usdc" });
+      }
+      return j({});
+    };
+    return { BOT, posts, HASH, state, bridge, network };
+  }
+  async function unlockLive(page) {
+    await page.waitForFunction(() => /Bridge bot account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    await page.click("#lvUnlockBtn");
+    await page.fill("#unlockPass", "pass");
+    await page.click("#unlockGo");
+    await page.waitForFunction(() => !document.getElementById("deskKill").disabled, null, { timeout: 5000 });
+  }
+
+  it("walks through Add USDC trustline preview then confirm for the bridge bot", async () => {
+    const { BOT, posts, HASH, bridge } = convertBridge({ trust: false });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge, horizonTrust: false });
+    await unlockLive(page);
+    await page.waitForFunction(() => document.getElementById("lvConvTrust") && !document.getElementById("lvConvTrust").hidden, null, { timeout: 5000 });
+    assert.equal(await page.isDisabled("#lvConvQuote"), true);
+    assert.equal(await page.isDisabled("#lvConvAmt"), true);
+    await page.click("#lvConvTrustPreview");
+    await page.waitForFunction(() => document.getElementById("lvConvTrustGo") && !document.getElementById("lvConvTrustGo").hidden, null, { timeout: 5000 });
+    assert.match(await page.textContent("#lvConvStat"), /Ready to add a USDC trustline/);
+    await page.click("#lvConvTrustGo");
+    await page.waitForFunction(() => /USDC trustline added/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    const href = await page.getAttribute("#lvConvTx a", "href");
+    assert.equal(href, "https://stellar.expert/explorer/testnet/tx/" + HASH);
+    const tl = posts.filter((p) => p.path === "/stellar/trustline");
+    assert.equal(tl.length, 2);
+    assert.equal(tl[0].body.confirm, false);
+    assert.equal(tl[0].body.signer, "bot");
+    assert.equal(tl[1].body.confirm, true);
+    assert.equal(await page.locator("#stellarConvertDlg").count(), 1);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("quotes and confirms a Testnet XLM to USDC convert for the bridge bot", async () => {
+    const { posts, HASH, bridge } = convertBridge({ trust: true });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await unlockLive(page);
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    await page.click("#lvConvMax");
+    const amt = await page.inputValue("#lvConvAmt");
+    assert.equal(amt, "121.9467");
+    await page.fill("#lvConvAmt", "10");
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Quote ready/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.isVisible("#lvConvQuoteBox"), true);
+    assert.match(await page.textContent("#lvConvOut"), /2\.5 USDC/);
+    assert.match(await page.textContent("#lvConvMin"), /2\.4875 USDC/);
+    assert.equal(await page.isVisible("#lvConvRealWrap"), false);
+    assert.equal(await page.isDisabled("#lvConvGo"), false);
+    await page.click("#lvConvGo");
+    await page.waitForFunction(() => /Converted/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.getAttribute("#lvConvTx a", "href"), "https://stellar.expert/explorer/testnet/tx/" + HASH);
+    const cv = posts.filter((p) => p.path === "/stellar/convert");
+    assert.equal(cv.length, 2);
+    assert.deepEqual(cv[0].body, { direction: "xlm_to_usdc", send_amount: "10", slippage_pct: 0.5, signer: "bot", confirm: false });
+    assert.deepEqual(cv[1].body, { direction: "xlm_to_usdc", send_amount: "10", slippage_pct: 0.5, signer: "bot", confirm: true });
+    assert.equal((await page.textContent("#lvXlm")).replace(/,/g, ""), "123.4567 XLM");
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("requires the real-XLM checkbox before confirm on Public", async () => {
+    const { posts, HASH, bridge } = convertBridge({ trust: true, network: "public" });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await unlockLive(page);
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    await page.fill("#lvConvAmt", "10");
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Quote ready/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.isVisible("#lvConvRealWrap"), true);
+    assert.equal(await page.isDisabled("#lvConvGo"), true);
+    await page.check("#lvConvReal");
+    assert.equal(await page.isDisabled("#lvConvGo"), false);
+    await page.click("#lvConvGo");
+    await page.waitForFunction(() => /Converted/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.getAttribute("#lvConvTx a", "href"), "https://stellar.expert/explorer/public/tx/" + HASH);
+    const cv = posts.filter((p) => p.path === "/stellar/convert");
+    assert.equal(cv[cv.length - 1].body.confirm, true);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("disables convert with a fund note when the bot account is not on-chain", async () => {
+    const { bridge } = convertBridge({ funded: false, trust: false });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge, horizonMissing: true });
+    await unlockLive(page);
+    await page.waitForFunction(() => /Fund the bot account/.test(document.getElementById("lvConvGate").textContent || ""), null, { timeout: 5000 });
+    assert.equal(await page.isDisabled("#lvConvQuote"), true);
+    assert.equal(await page.isDisabled("#lvConvGo"), true);
     assert.deepEqual(seen.errors, []);
     await page.close();
   });

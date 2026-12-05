@@ -230,11 +230,16 @@
     if (typeof window.G6_SESS_REPAINT === "function") window.G6_SESS_REPAINT();
   }
 
+  function notifyConvert() {
+    if (window.AlphaHiveLiveConvert && typeof AlphaHiveLiveConvert.sync === "function") AlphaHiveLiveConvert.sync();
+  }
+
   function paint() {
     if (!$("liveView")) return;
     subscribe();
     gate();
     if (liveMode()) paintBalances();
+    notifyConvert();
   }
 
   function show() {
@@ -242,7 +247,7 @@
     var a = auth();
     if (a && !a.public && a.refreshStatus) { a.refreshStatus().then(paint, paint); } else paint();
     if (timer) clearInterval(timer);
-    timer = setInterval(function () { if (liveMode()) paintBalances(); else { clearInterval(timer); timer = null; } }, POLL_MS);
+    timer = setInterval(function () { if (liveMode()) { paintBalances(); notifyConvert(); } else { clearInterval(timer); timer = null; } }, POLL_MS);
   }
 
   function init() {

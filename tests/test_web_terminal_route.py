@@ -18,6 +18,7 @@ def test_terminal_page_served(client):
     assert r.status_code == 200
     body = r.get_data(as_text=True)
     assert 'id="liveView"' in body and 'vendor/live-view.js' in body
+    assert 'vendor/live-convert.js' in body
 
 
 def test_terminal_redirect_keeps_query(client):
@@ -28,5 +29,6 @@ def test_terminal_redirect_keeps_query(client):
 
 def test_terminal_vendor_scripts(client):
     assert client.get("/terminal/vendor/live-view.js").status_code == 200
+    assert client.get("/terminal/vendor/live-convert.js").status_code == 200
     assert client.get("/terminal/vendor/../index.html").status_code == 404
     assert client.get("/terminal/vendor/nope.js").status_code == 404
