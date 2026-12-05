@@ -33,6 +33,19 @@ describe("live tab source", () => {
     assert.doesNotMatch(view, /\bsignXDR\b|localStorage|sessionStorage|\.secret\b/);
     assert.doesNotMatch(view, /\.call\(/);
   });
+  it("shows a Fund this bot panel with textContent address, copy, and network notes", () => {
+    assert.match(src, /id="lvFund"/);
+    assert.match(src, /id="lvFundAddr"/);
+    assert.match(src, /id="lvCopyAddr"/);
+    assert.match(src, />Copy address</);
+    assert.match(view, /addrEl\.textContent = acct\.address/);
+    assert.doesNotMatch(view, /lvFundAddr[^;]*innerHTML/);
+    assert.match(view, /navigator\.clipboard/);
+    assert.match(view, /execCommand\("copy"\)/);
+    assert.match(view, /friendbot\.stellar.org\/\?addr=/);
+    assert.match(view, /This is real money\./);
+    assert.match(view, /Not funded yet/);
+  });
 });
 
 function loadPlaywright() {
@@ -83,6 +96,9 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
       }
       if (u.hostname === "horizon-testnet.stellar.org" && u.pathname.startsWith("/accounts/")) {
         seen.horizon.push(u.pathname);
+        if (opts.horizonMissing) {
+          return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ status: 404, title: "Resource Missing" }) });
+        }
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balances: [
           { asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", balance: "45.5000000" },
           { asset_type: "native", balance: "123.4567000" }] }) });
@@ -108,6 +124,7 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.isVisible("#liveView"), true);
     assert.equal(await page.isVisible("#lvSignInBtn"), true);
     assert.equal(await page.isVisible("#lvBals"), false);
+    assert.equal(await page.isVisible("#lvFund"), false);
     assert.equal(await page.isVisible("#unlockOverlay"), false);
     const note = await page.textContent("#lvBridgeNote");
     assert.match(note, /python -m bridge/);
@@ -146,6 +163,11 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.textContent("#lvUsdc"), "45.50 USDC");
     assert.match(await page.textContent("#lvUsd"), /≈ \$76\.36testnet, no cash value/);
     assert.match(await page.textContent("#lvAcct"), /Alpha Hive account .* Testnet/);
+    assert.equal(await page.textContent("#lvFundAddr"), addr);
+    assert.equal(await page.isVisible("#lvCopyAddr"), true);
+    assert.equal(await page.textContent("#lvFundNet"), "Testnet");
+    assert.equal(await page.getAttribute("#lvFundNote a", "href"), "https://friendbot.stellar.org/?addr=" + addr);
+    assert.match(await page.textContent("#lvFundNote"), /Testnet only, no cash value/);
     assert.ok(seen.horizon.length >= 1 && seen.horizon.every((p) => p === "/accounts/" + addr), seen.horizon.join(","));
     // Trading controls stay disabled without the bridge even when signed in.
     for (const id of ["lvRunBtn", "liveArmBtn", "deskKill", "startSess"]) assert.equal(await page.isDisabled("#" + id), true, id);
@@ -164,6 +186,11 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     await page.evaluate(() => { const c = document.getElementById("stellarTestnet"); c.checked = false; c.dispatchEvent(new Event("change", { bubbles: true })); });
     await page.waitForFunction(() => /Public network/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
     assert.equal(await page.isVisible("#lvSignInBtn"), false);
+    assert.equal(await page.textContent("#lvFundAddr"), addr);
+    assert.equal(await page.isVisible("#lvCopyAddr"), true);
+    assert.equal(await page.textContent("#lvFundNet"), "Public");
+    assert.match(await page.textContent("#lvFundNote"), /Send XLM from your own wallet to this address\. A new account needs at least 2 XLM; about 30 XLM covers the \$25 order cap\. This is real money\./);
+    assert.equal(await page.locator("#lvFundNote a").count(), 0);
     assert.equal(seen.bridge, 0);
     await page.close();
   });
@@ -213,7 +240,24 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.equal(await page.isDisabled("#liveTestnetBtn"), false);
     assert.equal(await page.isVisible("#liveArmBtn"), false, "mainnet arm stays hidden on testnet as before");
     assert.match((await page.textContent("#lvXlm")).replace(/,/g, ""), /123\.4567 XLM/);
+    assert.equal(await page.textContent("#lvFundAddr"), BOT);
+    assert.equal(await page.isVisible("#lvCopyAddr"), true);
+    assert.equal(await page.textContent("#lvFundNet"), "Testnet");
+    assert.equal(await page.getAttribute("#lvFundNote a", "href"), "https://friendbot.stellar.org/?addr=" + BOT);
     assert.deepEqual(posts, ["/unlock"], "the view itself posts nothing");
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("shows Not funded yet when Horizon has no account, not an error", async () => {
+    const { page, seen } = await open("?mode=live", { horizonMissing: true });
+    await page.waitForFunction(() => window.AlphaHiveKeySession && typeof AlphaHiveKeySession.generateAccount === "function", null, { timeout: 15000 });
+    const addr = await page.evaluate(() => { const g = AlphaHiveKeySession.generateAccount({ network: "testnet" }); AlphaHiveKeySession.createAccount({ address: g.address, secret: g.secret, network: "testnet" }); return g.address; });
+    await page.waitForFunction(() => /Not funded yet/.test(document.getElementById("lvStat").textContent), null, { timeout: 10000 });
+    assert.doesNotMatch(await page.textContent("#lvStat"), /Could not read|Error|error/);
+    assert.equal(await page.isVisible("#lvBals"), true);
+    assert.equal(await page.textContent("#lvFundAddr"), addr);
+    assert.equal(await page.isVisible("#lvCopyAddr"), true);
     assert.deepEqual(seen.errors, []);
     await page.close();
   });

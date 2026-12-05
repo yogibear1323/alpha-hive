@@ -90,6 +90,76 @@
     });
   }
 
+
+  function paintFund(acct) {
+    var box = $("lvFund");
+    if (!box) return;
+    if (!acct) {
+      box.hidden = true;
+      text("lvFundAddr", "");
+      text("lvFundNet", "");
+      text("lvCopyStat", "");
+      var note = $("lvFundNote");
+      if (note) { while (note.firstChild) note.removeChild(note.firstChild); }
+      return;
+    }
+    var netLabel = acct.network === "public" ? "Public" : "Testnet";
+    var addrEl = $("lvFundAddr");
+    if (!box.hidden && addrEl && addrEl.textContent === acct.address && $("lvFundNet") && $("lvFundNet").textContent === netLabel) return;
+    box.hidden = false;
+    text("lvFundNet", netLabel);
+    if (addrEl) addrEl.textContent = acct.address;
+    var note = $("lvFundNote");
+    if (!note) return;
+    while (note.firstChild) note.removeChild(note.firstChild);
+    if (acct.network === "public") {
+      note.textContent = "Send XLM from your own wallet to this address. A new account needs at least 2 XLM; about 30 XLM covers the $25 order cap. This is real money.";
+    } else {
+      note.appendChild(document.createTextNode("Testnet only, no cash value. Fund free with Friendbot: "));
+      var link = document.createElement("a");
+      var href = "https://friendbot.stellar.org/?addr=" + encodeURIComponent(acct.address);
+      link.setAttribute("href", href);
+      link.setAttribute("rel", "noopener noreferrer");
+      link.setAttribute("target", "_blank");
+      link.textContent = href;
+      note.appendChild(link);
+    }
+  }
+
+  function copyAddr() {
+    var addrEl = $("lvFundAddr");
+    var addr = addrEl ? String(addrEl.textContent || "").trim() : "";
+    var stat = $("lvCopyStat");
+    function say(t) { if (stat) stat.textContent = t; }
+    if (!validG(addr)) { say(""); return; }
+    function ok() { say("Copied"); }
+    function fallback() {
+      try {
+        if (window.getSelection && document.createRange && addrEl) {
+          var range = document.createRange();
+          range.selectNodeContents(addrEl);
+          var sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          if (document.execCommand("copy")) { ok(); return; }
+        }
+        var ta = document.createElement("textarea");
+        ta.value = addr;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        var copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (copied) ok(); else say("Select the address and copy it");
+      } catch (e) { say("Select the address and copy it"); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(addr).then(ok, fallback);
+    } else fallback();
+  }
+
   function paintBalances() {
     var acct = account();
     var box = $("lvBals"), sign = $("lvSignin");
@@ -99,12 +169,14 @@
       text("lvAcct", "No account signed in.");
       text("lvStat", "");
       lastAcct = "";
+      paintFund(null);
       return Promise.resolve(null);
     }
     if (box) box.hidden = false;
     if (sign) sign.hidden = true;
     var key = acct.source + ":" + acct.network + ":" + acct.address;
-    if (key !== lastAcct) { text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—"); lastAcct = key; }
+    if (key !== lastAcct) { text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—"); lastAcct = key; paintFund(acct); }
+    else paintFund(acct);
     var who = acct.source === "bridge" ? "Bridge bot account" : acct.source === "wallet" ? "Wallet box account" : "Alpha Hive account";
     var netTxt = acct.network === "public" ? "Public network (real funds)" : "Testnet";
     var a = $("lvAcct");
@@ -122,7 +194,7 @@
         if (acct.network === "testnet") { var tag = document.createElement("small"); tag.textContent = "testnet, no cash value"; $("lvUsd").appendChild(tag); }
       } else text("lvUsd", "USD value unavailable");
       var bits = [];
-      if (!b.funded) bits.push("Not on-chain yet: fund it with at least 1 XLM.");
+      if (!b.funded) bits.push("Not funded yet");
       else if (!b.trust) bits.push("No USDC trustline yet.");
       if (acct.network === "testnet" && !b.funded && acct.source !== "bridge") bits.push("This is the Testnet view. For real XLM, untick Testnet in the Stellar wallet box.");
       bits.push("Read-only from Horizon at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (p ? " · XLM-USD " + p.price.toFixed(4) + " from " + p.src : "") + ".");
@@ -176,6 +248,8 @@
   function init() {
     var sbtn = $("lvSignInBtn");
     if (sbtn) sbtn.onclick = function () { var h = window.G6_HIVE_ACCOUNT; if (h && h.open) h.open({ signin: true }); };
+    var copyBtn = $("lvCopyAddr");
+    if (copyBtn) copyBtn.onclick = copyAddr;
     var un = $("lvUnlockBtn");
     if (un) un.onclick = function () { var a = auth(); if (a && !a.public) a.openUnlock("Unlock to use Live session. Real funds stay behind the risk guard, kill switch and daily loss stop."); };
     var rb = $("lvRunBtn");

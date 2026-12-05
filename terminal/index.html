@@ -161,6 +161,15 @@ details.json pre{margin:8px 0 0;max-height:260px;overflow:auto;background:rgba(0
 .live-view{display:none} body.live-session .live-view{display:block;margin:10px 0 14px;padding:12px;border:1px solid #ff8c42;border-radius:10px;background:rgba(255,140,66,.06)}
 .live-view h3{margin:0 0 4px;font:700 14px var(--mono);color:var(--text)} .live-view .lv-h{margin-top:12px}
 .lv-acct{margin:0 0 6px;font:12px var(--mono);color:var(--text);overflow-wrap:anywhere}
+.lv-fund{margin:0 0 10px;padding:10px 12px;border:1px solid rgba(255,182,39,.4);border-radius:8px;background:#0f0d0a}
+.lv-fund h4{margin:0 0 6px;font:700 13px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--text)}
+.lv-fund-net{margin:0 0 8px;font:700 12px var(--mono);color:var(--amber)}
+.lv-fund-addr{display:block;margin:0 0 8px;padding:8px 10px;font:13px/1.45 var(--mono);color:var(--text);background:#14120f;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;word-break:break-all;user-select:all;white-space:normal}
+.lv-fund-copy{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}
+.lv-copy-stat{font:12px var(--mono);color:var(--lime)}
+.lv-fund-note{margin:0;font:13px/1.45 var(--sans);color:var(--text)}
+.lv-fund-note a{color:var(--cyan);text-decoration:underline;overflow-wrap:anywhere;word-break:break-all}
+.lv-fund a:focus-visible,.lv-fund button:focus-visible,.lv-fund-addr:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 .lv-bals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px} .lv-bals>div{padding:8px;border:1px solid rgba(255,182,39,.35);border-radius:8px;min-width:0}
 .lv-bals small{display:block;font:12px var(--mono);color:var(--text)} .lv-bals b{display:block;font:700 20px var(--mono);color:#ffd84d;overflow-wrap:anywhere}
 .lv-note{margin:4px 0 8px;font:12px var(--mono);color:#ffd2b3} .lv-note code{color:#fff}
@@ -715,6 +724,16 @@ body.reduced .tape-inner{animation:none}
       <section class="live-view" id="liveView" aria-labelledby="lvTitle">
         <h3 id="lvTitle">Live session · trading balance</h3>
         <p class="lv-acct" id="lvAcct">No account signed in.</p>
+        <div class="lv-fund" id="lvFund" hidden aria-labelledby="lvFundTitle">
+          <h4 id="lvFundTitle">Fund this bot</h4>
+          <p class="lv-fund-net" id="lvFundNet"></p>
+          <code class="lv-fund-addr" id="lvFundAddr" tabindex="0" aria-label="Public address"></code>
+          <div class="lv-fund-copy">
+            <button type="button" class="btn ghost sm" id="lvCopyAddr">Copy address</button>
+            <span class="lv-copy-stat" id="lvCopyStat" role="status" aria-live="polite"></span>
+          </div>
+          <p class="lv-fund-note" id="lvFundNote"></p>
+        </div>
         <div class="lv-bals" id="lvBals" hidden>
           <div><small>XLM</small><b id="lvXlm">—</b></div>
           <div><small>USDC</small><b id="lvUsdc">—</b></div>
