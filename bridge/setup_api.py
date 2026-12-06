@@ -396,6 +396,29 @@ def register(app, settings, st, sessions, challenges, unlock_guard, require_auth
             res = _submit(signed)
             submitted = bool(res.get("ok"))
             result = res.get("result")
+            if not submitted:
+                codes = res.get("result_codes") or res.get("codes") or {}
+                detail = res.get("detail") or res.get("error") or "tx_failed"
+                if isinstance(codes, dict) and codes:
+                    tx = codes.get("transaction") or "tx_failed"
+                    ops = codes.get("operations") or []
+                    if isinstance(ops, list) and ops:
+                        detail = res.get("detail") or (tx + " / " + ", ".join(str(o) for o in ops))
+                out = {
+                    "ok": False,
+                    "signer": "bot",
+                    "submitted": False,
+                    "preview": False,
+                    "network": net,
+                    "error": res.get("error") or "tx_failed",
+                    "result_codes": codes,
+                    "detail": detail,
+                }
+                if res.get("hash"):
+                    out["hash"] = res.get("hash")
+                if result is not None:
+                    out["result"] = result
+                return out
         return {"ok": True, "signer": "bot", "submitted": submitted, "preview": preview and not submitted,
                 "network": net, "result": result}
 

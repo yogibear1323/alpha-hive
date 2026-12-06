@@ -346,3 +346,54 @@ describe("stellar.expert transaction links", () => {
     assert.match(w.txSuccessLinkLabel(hash), /View on Stellar Expert \(4f749177/);
   });
 });
+
+describe("formatHorizonSubmitError", () => {
+  it("maps Horizon result codes to plain-language hints and keeps the raw text", () => {
+    const err = new Error("Transaction submission failed. Server responded: 400 Bad Request");
+    err.getResultCodes = () => ({ transaction: "tx_failed", operations: ["op_no_trust"] });
+    const msg = w.formatHorizonSubmitError(err);
+    assert.match(msg, /Horizon code: tx_failed/);
+    assert.match(msg, /Operation: op_no_trust/);
+    assert.match(msg, /trustline/i);
+    assert.match(msg, /400 Bad Request/);
+  });
+
+  it("reads extras.result_codes from a Horizon-style response body", () => {
+    const err = {
+      message: "Transaction submission failed. Server responded: 400 Bad Request",
+      response: { data: { extras: { result_codes: { transaction: "tx_insufficient_fee", operations: [] } } } },
+    };
+    const msg = w.formatHorizonSubmitError(err);
+    assert.match(msg, /tx_insufficient_fee/);
+    assert.match(msg, /fee/i);
+  });
+
+  it("covers the common convert failure codes", () => {
+    const cases = {
+      op_too_few_offers: /liquidity|path/i,
+      op_under_dest_min: /minimum received|slippage/i,
+      tx_bad_seq: /sequence/i,
+      op_underfunded: /enough XLM|reserves/i,
+      op_line_full: /limit/i,
+      tx_bad_auth: /signature|network/i,
+      tx_too_late: /expired/i,
+    };
+    for (const [code, re] of Object.entries(cases)) {
+      const err = { result_codes: { transaction: "tx_failed", operations: [code] }, message: "400 Bad Request" };
+      const msg = w.formatHorizonSubmitError(err);
+      assert.match(msg, new RegExp(code));
+      assert.match(msg, re, code + " hint missing in: " + msg);
+    }
+  });
+
+  it("keeps wallet signature-cancellation wording when there are no result codes", () => {
+    assert.equal(w.formatHorizonSubmitError(new Error("User declined")), "Signature cancelled in the wallet.");
+  });
+
+  it("falls back to the raw message when Horizon did not return codes", () => {
+    assert.equal(
+      w.formatHorizonSubmitError(new Error("Transaction submission failed. Server responded: 400 Bad Request")),
+      "Transaction submission failed. Server responded: 400 Bad Request"
+    );
+  });
+});

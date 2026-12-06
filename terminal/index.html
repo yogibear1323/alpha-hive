@@ -769,13 +769,18 @@ body.reduced .tape-inner{animation:none}
             <label for="lvConvAmt">Amount of XLM</label>
             <input id="lvConvAmt" type="number" min="0" step="any" inputmode="decimal" aria-label="Amount of XLM to convert">
           </div>
+          <div class="fld">
+            <label for="lvConvSlip">Slippage (percent)</label>
+            <input id="lvConvSlip" type="number" min="0.1" max="5" step="0.1" value="0.5" inputmode="decimal" aria-describedby="lvConvSlipHint" aria-label="Slippage percent">
+          </div>
+          <p class="lv-convert-note" id="lvConvSlipHint">Between 0.1% and 5%. The default is 0.5%. Changing this clears the quote, so get a new one before confirming.</p>
           <div class="lv-convert-actions">
             <button type="button" class="btn ghost sm" id="lvConvMax">Use max spendable</button>
             <button type="button" class="btn ghost sm" id="lvConvQuote">Get quote</button>
           </div>
           <div class="lv-convert-quote" id="lvConvQuoteBox" hidden>
             <div><small>Expected USDC</small><b id="lvConvOut">—</b></div>
-            <div><small>Minimum received (0.5% slippage)</small><b id="lvConvMin">—</b></div>
+            <div><small id="lvConvMinLabel">Minimum received (0.5% slippage)</small><b id="lvConvMin">—</b></div>
           </div>
           <label class="lv-convert-real" id="lvConvRealWrap" hidden>
             <input type="checkbox" id="lvConvReal">

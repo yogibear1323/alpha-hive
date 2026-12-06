@@ -358,6 +358,76 @@
     return { ok: errors.length === 0, errors: errors };
   }
 
+  var HORIZON_CODE_HINTS = {
+    op_no_trust: "This account has no official USDC trustline. Add a USDC trustline first.",
+    op_too_few_offers: "There is not enough liquidity on this path. Try a smaller amount, wait a moment, or raise slippage slightly and get a new quote.",
+    op_under_dest_min: "The path moved past your minimum received. Raise slippage slightly and get a new quote, or try again.",
+    tx_insufficient_fee: "The network fee was too low. Wait a moment and try again.",
+    tx_bad_seq: "The account sequence changed. Try again.",
+    op_underfunded: "The account does not have enough XLM after reserves.",
+    op_line_full: "The USDC trustline is at its limit.",
+    tx_bad_auth: "The signature was not accepted for this network. Check you are on Public or Testnet as intended.",
+    tx_too_late: "The transaction expired before it was submitted. Try again."
+  };
+  function extractResultCodes(err) {
+    if (!err || typeof err === "string") return null;
+    if (typeof err.getResultCodes === "function") {
+      try {
+        var got = err.getResultCodes();
+        if (got && (got.transaction || (got.operations && got.operations.length))) return {
+          transaction: got.transaction || "",
+          operations: got.operations || []
+        };
+      } catch (e) {}
+    }
+    var extras = null;
+    if (typeof err.extras === "function") {
+      try { extras = err.extras(); } catch (e) {}
+    } else if (err.extras && typeof err.extras === "object") {
+      extras = err.extras;
+    }
+    if (!extras && err.response && err.response.data) extras = err.response.data.extras || err.response.data;
+    if (!extras && err.data) extras = err.data.extras || err.data;
+    var raw = (extras && extras.result_codes) || err.result_codes || err.codes
+      || (err.body && (err.body.result_codes || err.body.codes)) || null;
+    if (!raw || typeof raw !== "object") return null;
+    var ops = raw.operations || raw.operations_codes || [];
+    if (!Array.isArray(ops)) ops = ops ? [ops] : [];
+    if (!raw.transaction && !ops.length) return null;
+    return { transaction: raw.transaction || "", operations: ops };
+  }
+  function formatHorizonSubmitError(err) {
+    var raw = "";
+    if (typeof err === "string") raw = err;
+    else if (err) {
+      raw = err.detail || err.message || err.reason || "";
+      if (!raw && typeof err.toString === "function") {
+        var ts = err.toString();
+        if (ts && ts !== "[object Object]") raw = ts;
+      }
+    }
+    raw = String(raw || "").trim();
+    var codes = extractResultCodes(err);
+    if (!codes && /closed the modal|User declined|rejected|denied/i.test(raw)) {
+      return "Signature cancelled in the wallet.";
+    }
+    if (!codes) return raw || "Transaction failed.";
+    var parts = [];
+    if (codes.transaction) parts.push("Horizon code: " + codes.transaction);
+    if (codes.operations && codes.operations.length) parts.push("Operation: " + codes.operations.join(", "));
+    var msg = parts.join(". ") + ".";
+    var hints = [];
+    function addHint(code) {
+      var h = HORIZON_CODE_HINTS[code];
+      if (h && hints.indexOf(h) < 0) hints.push(h);
+    }
+    if (codes.transaction) addHint(codes.transaction);
+    for (var i = 0; i < (codes.operations || []).length; i++) addHint(codes.operations[i]);
+    if (hints.length) msg += " " + hints.join(" ");
+    if (raw && msg.indexOf(raw) < 0) msg += " Raw: " + raw;
+    return msg;
+  }
+
   function fetchJson(url, timeoutMs) {
     timeoutMs = timeoutMs || 8000;
     var c = new AbortController();
@@ -513,7 +583,9 @@
     convertActionLabel: convertActionLabel,
     explorerTxUrl: explorerTxUrl,
     txSuccessLinkLabel: txSuccessLinkLabel,
-    paintSubmitSuccess: paintSubmitSuccess
+    paintSubmitSuccess: paintSubmitSuccess,
+    extractResultCodes: extractResultCodes,
+    formatHorizonSubmitError: formatHorizonSubmitError
   };
 
   var mounted = false;
@@ -933,9 +1005,7 @@
         paintSubmitSuccess(msg, "Submitted.", hash, state.network);
       });
     }).catch(function (err) {
-      var text = (err && (err.message || err.reason || err.toString())) || "Send failed.";
-      if (/closed the modal|User declined|rejected|denied/i.test(text)) text = "Signature cancelled in the wallet.";
-      msg.textContent = text;
+      msg.textContent = formatHorizonSubmitError(err) || "Send failed.";
     });
   }
 
@@ -1131,9 +1201,7 @@
         return res;
       });
     }).catch(function (err) {
-      var t = (err && (err.message || err.reason || err.toString())) || "Transaction failed.";
-      if (/closed the modal|User declined|rejected|denied/i.test(t)) t = "Signature cancelled in the wallet.";
-      if (msg) msg.textContent = t;
+      if (msg) msg.textContent = formatHorizonSubmitError(err) || "Transaction failed.";
     });
   }
 

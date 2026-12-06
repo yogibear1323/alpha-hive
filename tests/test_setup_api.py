@@ -1,6 +1,7 @@
 """Unlock, session auth, Fund-panel helpers, and Stellar live-session gates. Offline / mocked Horizon."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -305,3 +306,98 @@ def test_unlock_response_and_status_never_leak_secrets(tmp_path):
         assert secret not in r.text
         assert hashed not in r.text
         assert PASS not in r.text
+
+
+def _horizon_bad_request(operations, transaction="tx_failed"):
+    from stellar_sdk.exceptions import BadRequestError
+
+    class _Resp:
+        def __init__(self, payload, status=400):
+            self.status_code = status
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    payload = {
+        "type": "https://stellar.org/horizon-errors/transaction_failed",
+        "title": "Transaction Failed",
+        "status": 400,
+        "detail": "The transaction failed when submitted to the stellar network.",
+        "extras": {
+            "envelope_xdr": "AAAA" + ("B" * 120),
+            "result_xdr": "AAAA" + ("C" * 120),
+            "result_codes": {"transaction": transaction, "operations": list(operations)},
+            "hash": "ab" * 32,
+        },
+    }
+    return BadRequestError(_Resp(payload))
+
+
+def _wire_stellar_hooks(c, submitter):
+    def quote_fn(direction, amount, slip):
+        return {"ok": True, "dest_amount": "2.00", "source_amount": amount, "path": []}
+
+    def account_fn(address):
+        return {"ok": True, "funded": True, "public_key": address,
+                "account": {"sequence": "1", "balances": [{"asset_type": "native", "balance": "10.0"}]}}
+
+    st = c.app.state.bridge
+    st["quote_fn"] = quote_fn
+    st["account_fn"] = account_fn
+    st["submitter"] = submitter
+    return st
+
+
+def test_convert_passes_through_horizon_result_codes(tmp_path):
+    c, _, dotenv = make(tmp_path)
+    c.post("/setup/passphrase", json={"passphrase": PASS})
+    tok = c.post("/unlock", json={"passphrase": PASS}).json()["token"]
+    h = {"X-Session-Token": tok}
+    c.post("/setup/bot-account", json={}, headers=h)
+    secret = [ln.split("=", 1)[1] for ln in dotenv.read_text().splitlines() if ln.startswith("STELLAR_BOT_SECRET=")][0]
+
+    class Boom:
+        def submit_transaction(self, xdr):
+            raise _horizon_bad_request(["op_too_few_offers"])
+
+    _wire_stellar_hooks(c, Boom())
+    r = c.post("/stellar/convert", json={
+        "direction": "xlm_to_usdc", "send_amount": "8", "slippage_pct": 1.0,
+        "confirm": True, "signer": "bot",
+    }, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False and body["submitted"] is False
+    assert body["result_codes"]["transaction"] == "tx_failed"
+    assert body["result_codes"]["operations"] == ["op_too_few_offers"]
+    assert "Transaction Failed" in body["detail"] or "failed when submitted" in body["detail"]
+    text = r.text
+    assert secret not in text
+    assert "envelope_xdr" not in body
+    assert "AAAA" not in text
+    assert not any(isinstance(v, str) and v.startswith("S") and len(v) == 56 for v in body.values())
+
+
+def test_trustline_passes_through_horizon_result_codes(tmp_path):
+    c, _, dotenv = make(tmp_path)
+    c.post("/setup/passphrase", json={"passphrase": PASS})
+    tok = c.post("/unlock", json={"passphrase": PASS}).json()["token"]
+    h = {"X-Session-Token": tok}
+    c.post("/setup/bot-account", json={}, headers=h)
+    secret = [ln.split("=", 1)[1] for ln in dotenv.read_text().splitlines() if ln.startswith("STELLAR_BOT_SECRET=")][0]
+
+    class Boom:
+        def submit_transaction(self, xdr):
+            raise _horizon_bad_request(["op_low_reserve"], transaction="tx_failed")
+
+    _wire_stellar_hooks(c, Boom())
+    r = c.post("/stellar/trustline", json={"signer": "bot", "confirm": True}, headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is False and body["submitted"] is False
+    assert body["result_codes"]["operations"] == ["op_low_reserve"]
+    assert secret not in r.text
+    assert "AAAA" not in r.text
+    assert "envelope_xdr" not in body

@@ -264,15 +264,59 @@ def sign_xdr(xdr: str, secret: str, network: str) -> str:
     return te.to_xdr()
 
 
+def _horizon_submit_failure(exc) -> dict:
+    """Structured failure from a Horizon submit error. Never includes envelope XDR or secrets."""
+    extras = getattr(exc, "extras", None) or {}
+    if not isinstance(extras, dict):
+        extras = {}
+    codes = extras.get("result_codes") or {}
+    if not isinstance(codes, dict):
+        codes = {}
+    parts = [p for p in (getattr(exc, "title", None), getattr(exc, "detail", None)) if p]
+    raw = " ".join(str(p).strip() for p in parts).strip()
+    if not raw:
+        raw = "tx_failed"
+    return {
+        "ok": False,
+        "error": "tx_failed",
+        "result_codes": codes,
+        "codes": codes,
+        "hash": extras.get("hash") or "",
+        "detail": raw,
+    }
+
+
 def submit_xdr(network: str, xdr: str, timeout=30.0, client=None) -> dict:
-    """Submit a signed transaction. `client` may be a stellar_sdk.Server (tests inject a fake)."""
+    """Submit a signed transaction. `client` may be a stellar_sdk.Server (tests inject a fake).
+
+    Horizon rejections are returned as {ok: False, result_codes, detail} instead of raising,
+    so /stellar/convert and /stellar/trustline can show the codes. The signed envelope is not
+    included in the result.
+    """
     net = normalize_network(network)
-    if client is not None and hasattr(client, "submit_transaction"):
-        return {"ok": True, "result": client.submit_transaction(xdr), "network": net}
-    from stellar_sdk import Server
-    server = Server(horizon_url(net))
-    res = server.submit_transaction(xdr)
-    return {"ok": True, "result": res, "network": net}
+    try:
+        if client is not None and hasattr(client, "submit_transaction"):
+            res = client.submit_transaction(xdr)
+            if isinstance(res, dict) and res.get("ok") is False:
+                out = {**res, "ok": False, "network": net}
+                if "result_codes" not in out and out.get("codes"):
+                    out["result_codes"] = out["codes"]
+                return out
+            return {"ok": True, "result": res, "network": net}
+        from stellar_sdk import Server
+        server = Server(horizon_url(net))
+        res = server.submit_transaction(xdr)
+        return {"ok": True, "result": res, "network": net}
+    except Exception as e:
+        try:
+            from stellar_sdk.exceptions import BadRequestError, BaseHorizonError
+        except ImportError:  # pragma: no cover
+            raise
+        if isinstance(e, (BadRequestError, BaseHorizonError)):
+            out = _horizon_submit_failure(e)
+            out["network"] = net
+            return out
+        raise
 
 
 def qr_svg(data: str) -> str:

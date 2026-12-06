@@ -53,6 +53,9 @@ describe("live tab source", () => {
     assert.match(src, /id="lvConvQuote"/);
     assert.match(src, /id="lvConvGo"/);
     assert.match(src, /I understand this swaps real XLM/);
+    assert.match(src, /id="lvConvSlip"/);
+    assert.match(src, /for="lvConvSlip"/);
+    assert.match(src, /id="lvConvStat"[^>]*aria-live="polite"/);
     assert.match(src, /id="stellarConvertDlg"/);
     assert.match(src, /id="stellarConvert"/);
     assert.doesNotMatch(view, /method:\s*"POST"/);
@@ -61,6 +64,8 @@ describe("live tab source", () => {
     assert.match(convert, /\/stellar\/convert/);
     assert.match(convert, /\/stellar\/trustline/);
     assert.match(convert, /signer:\s*"bot"/);
+    assert.match(convert, /slippage_pct:\s*slip/);
+    assert.match(convert, /formatHorizonSubmitError/);
     assert.match(convert, /I understand this swaps real XLM/);
     assert.doesNotMatch(convert, /innerHTML/);
     assert.doesNotMatch(convert, /\bsignXDR\b|localStorage|sessionStorage|bot_secret|\.secret\b/);
@@ -316,11 +321,13 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
       if (u.pathname === "/stellar/orders") return j({ mode: "OFF", network, orders: [], fills: [], open_offers: [], positions: [] });
       if (u.pathname === "/stellar/trustline") {
         if (!body.confirm) return j({ ok: true, needs_confirm: true, public_key: BOT });
+        if (opts.trustFail) return j({ ok: false, submitted: false, preview: false, network, public_key: BOT, ...opts.trustFail });
         state.trust = true;
         return j({ ok: true, submitted: true, preview: false, network, public_key: BOT, result: { hash: HASH } });
       }
       if (u.pathname === "/stellar/convert") {
-        if (!body.confirm) return j({ ok: true, needs_confirm: true, dest_amount: "2.5000000", dest_min: "2.4875000", send_amount: body.send_amount, slippage_pct: 0.5 });
+        if (!body.confirm) return j({ ok: true, needs_confirm: true, dest_amount: "2.5000000", dest_min: "2.4875000", send_amount: body.send_amount, slippage_pct: body.slippage_pct });
+        if (opts.convertFail) return j({ ok: false, submitted: false, preview: false, network, public_key: BOT, ...opts.convertFail });
         if (opts.previewOnly) return j({ ok: true, submitted: false, preview: true, network, public_key: BOT });
         return j({ ok: true, submitted: true, preview: false, network, public_key: BOT, dest_min: "2.4875000", result: { hash: HASH }, direction: "xlm_to_usdc" });
       }
@@ -416,6 +423,99 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     await page.waitForFunction(() => /Fund the bot account/.test(document.getElementById("lvConvGate").textContent || ""), null, { timeout: 5000 });
     assert.equal(await page.isDisabled("#lvConvQuote"), true);
     assert.equal(await page.isDisabled("#lvConvGo"), true);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("passes the slippage field through quote and confirm, and clears a stale quote when it changes", async () => {
+    const { posts, HASH, bridge } = convertBridge({ trust: true });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await unlockLive(page);
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    await page.fill("#lvConvAmt", "10");
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Quote ready/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.isDisabled("#lvConvGo"), false);
+    await page.fill("#lvConvSlip", "1");
+    await page.waitForFunction(() => document.getElementById("lvConvGo").disabled, null, { timeout: 5000 });
+    assert.equal(await page.isVisible("#lvConvQuoteBox"), false);
+    assert.match(await page.textContent("#lvConvStat"), /Get a new quote/);
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Quote ready at 1% slippage/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    assert.equal(await page.isDisabled("#lvConvGo"), false);
+    await page.click("#lvConvGo");
+    await page.waitForFunction(() => /Converted/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    const cv = posts.filter((p) => p.path === "/stellar/convert");
+    assert.equal(cv.length, 3);
+    assert.equal(cv[0].body.slippage_pct, 0.5);
+    assert.equal(cv[1].body.slippage_pct, 1);
+    assert.equal(cv[1].body.confirm, false);
+    assert.equal(cv[2].body.slippage_pct, 1);
+    assert.equal(cv[2].body.confirm, true);
+    assert.equal(await page.getAttribute("#lvConvTx a", "href"), "https://stellar.expert/explorer/testnet/tx/" + HASH);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("rejects an out-of-range slippage and does not fetch a quote", async () => {
+    const { posts, bridge } = convertBridge({ trust: true });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await unlockLive(page);
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    await page.fill("#lvConvAmt", "10");
+    await page.fill("#lvConvSlip", "9");
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Slippage must be between/.test(document.getElementById("lvConvStat").textContent || ""), null, { timeout: 5000 });
+    assert.equal(posts.filter((p) => p.path === "/stellar/convert").length, 0);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("shows Horizon result codes and a hint when convert submit fails", async () => {
+    const { bridge } = convertBridge({
+      trust: true,
+      convertFail: {
+        result_codes: { transaction: "tx_failed", operations: ["op_too_few_offers"] },
+        detail: "The transaction failed when submitted to the stellar network.",
+        error: "tx_failed",
+      },
+    });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge });
+    await unlockLive(page);
+    await page.waitForFunction(() => !document.getElementById("lvConvQuote").disabled, null, { timeout: 5000 });
+    await page.fill("#lvConvAmt", "10");
+    await page.click("#lvConvQuote");
+    await page.waitForFunction(() => /Quote ready/.test(document.getElementById("lvConvStat").textContent), null, { timeout: 5000 });
+    await page.click("#lvConvGo");
+    await page.waitForFunction(() => /op_too_few_offers/.test(document.getElementById("lvConvStat").textContent || ""), null, { timeout: 5000 });
+    const stat = await page.textContent("#lvConvStat");
+    assert.match(stat, /Horizon code: tx_failed/);
+    assert.match(stat, /Operation: op_too_few_offers/);
+    assert.match(stat, /liquidity|path|slippage/i);
+    assert.match(stat, /failed when submitted/);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("shows Horizon result codes when adding a USDC trustline fails", async () => {
+    const { bridge } = convertBridge({
+      trust: false,
+      trustFail: {
+        result_codes: { transaction: "tx_failed", operations: ["op_no_trust"] },
+        detail: "The transaction failed when submitted to the stellar network.",
+        error: "tx_failed",
+      },
+    });
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge, horizonTrust: false });
+    await unlockLive(page);
+    await page.waitForFunction(() => document.getElementById("lvConvTrust") && !document.getElementById("lvConvTrust").hidden, null, { timeout: 5000 });
+    await page.click("#lvConvTrustPreview");
+    await page.waitForFunction(() => document.getElementById("lvConvTrustGo") && !document.getElementById("lvConvTrustGo").hidden, null, { timeout: 5000 });
+    await page.click("#lvConvTrustGo");
+    await page.waitForFunction(() => /op_no_trust/.test(document.getElementById("lvConvStat").textContent || ""), null, { timeout: 5000 });
+    const stat = await page.textContent("#lvConvStat");
+    assert.match(stat, /Horizon code: tx_failed/);
+    assert.match(stat, /trustline/i);
     assert.deepEqual(seen.errors, []);
     await page.close();
   });

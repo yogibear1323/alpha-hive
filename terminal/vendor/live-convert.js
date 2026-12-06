@@ -11,8 +11,10 @@
                testnet: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5" };
   var BASE_RESERVE = 0.5;
   var FEE_CUSHION = 0.01;
-  var SLIPPAGE = 0.5;
-  var FORM = ["lvConvAmt", "lvConvMax", "lvConvTrustPreview", "lvConvTrustGo", "lvConvQuote", "lvConvGo", "lvConvReal"];
+  var DEFAULT_SLIPPAGE = 0.5;
+  var MIN_SLIPPAGE = 0.1;
+  var MAX_SLIPPAGE = 5;
+  var FORM = ["lvConvAmt", "lvConvSlip", "lvConvMax", "lvConvTrustPreview", "lvConvTrustGo", "lvConvQuote", "lvConvGo", "lvConvReal"];
   var hz = { key: "", at: 0, data: null };
   var quote = null;
   var seq = 0;
@@ -28,10 +30,72 @@
     return v && v.account ? v.account() : null;
   }
   function text(id, t) { var e = $(id); if (e) e.textContent = t; }
+  function formatHorizonSubmitError(err) {
+    var W = window.AlphaHiveStellarWallet;
+    if (W && typeof W.formatHorizonSubmitError === "function") return W.formatHorizonSubmitError(err);
+    var raw = "";
+    if (typeof err === "string") raw = err;
+    else if (err) raw = err.detail || err.message || err.reason || "";
+    raw = String(raw || "").trim();
+    var codes = err && (err.result_codes || err.codes || (err.body && (err.body.result_codes || err.body.codes)));
+    var tx = codes && codes.transaction;
+    var ops = codes && (codes.operations || []);
+    if (!Array.isArray(ops)) ops = ops ? [ops] : [];
+    if (!tx && !ops.length) return raw || "The request failed.";
+    var hints = {
+      op_no_trust: "This account has no official USDC trustline. Add a USDC trustline first.",
+      op_too_few_offers: "There is not enough liquidity on this path. Try a smaller amount, wait a moment, or raise slippage slightly and get a new quote.",
+      op_under_dest_min: "The path moved past your minimum received. Raise slippage slightly and get a new quote, or try again.",
+      tx_insufficient_fee: "The network fee was too low. Wait a moment and try again.",
+      tx_bad_seq: "The account sequence changed. Try again.",
+      op_underfunded: "The account does not have enough XLM after reserves.",
+      op_line_full: "The USDC trustline is at its limit.",
+      tx_bad_auth: "The signature was not accepted for this network. Check you are on Public or Testnet as intended.",
+      tx_too_late: "The transaction expired before it was submitted. Try again."
+    };
+    var parts = [];
+    if (tx) parts.push("Horizon code: " + tx);
+    if (ops.length) parts.push("Operation: " + ops.join(", "));
+    var msg = parts.join(". ") + ".";
+    var used = [];
+    function add(code) { var h = hints[code]; if (h && used.indexOf(h) < 0) used.push(h); }
+    if (tx) add(tx);
+    for (var i = 0; i < ops.length; i++) add(ops[i]);
+    if (used.length) msg += " " + used.join(" ");
+    if (raw && msg.indexOf(raw) < 0) msg += " Raw: " + raw;
+    return msg;
+  }
+  function showStatError(e) {
+    text("lvConvStat", formatHorizonSubmitError(e) || "The request failed.");
+  }
   function call(path, body) {
     var a = auth();
     if (!a || !a.call) return Promise.reject(new Error("The local bridge is not connected."));
-    return a.call(path, { method: "POST", body: JSON.stringify(body) });
+    return a.call(path, { method: "POST", body: JSON.stringify(body) }).then(function (j) {
+      if (j && j.ok === false) {
+        var err = new Error((j.detail || j.error || "The request failed."));
+        err.result_codes = j.result_codes || j.codes;
+        err.codes = err.result_codes;
+        err.detail = j.detail || j.error;
+        err.body = j;
+        throw err;
+      }
+      return j;
+    });
+  }
+  function slippageValue() {
+    var inp = $("lvConvSlip");
+    var n = inp ? Number(inp.value) : DEFAULT_SLIPPAGE;
+    return n;
+  }
+  function slippageOk(n) {
+    return typeof n === "number" && isFinite(n) && n >= MIN_SLIPPAGE && n <= MAX_SLIPPAGE;
+  }
+  function clearQuote(reason) {
+    quote = null;
+    showQuote(null);
+    updateConfirm(acct(), currentInfo(), true);
+    if (reason) text("lvConvStat", reason);
   }
   function fmtAmt(n, d) {
     var v = Number(n);
@@ -138,6 +202,10 @@
     var min = q.dest_min;
     text("lvConvOut", dest != null ? fmtAmt(dest) + " USDC" : "—");
     text("lvConvMin", min != null ? fmtAmt(min) + " USDC" : "—");
+    var lab = $("lvConvMinLabel");
+    var slip = q.slippage_pct != null ? q.slippage_pct : slippageValue();
+    if (lab && slippageOk(Number(slip))) lab.textContent = "Minimum received (" + fmtAmt(slip, 1) + "% slippage)";
+    else if (lab) lab.textContent = "Minimum received";
   }
   function updateConfirm(a, info, enabled) {
     var go = $("lvConvGo");
@@ -203,8 +271,9 @@
     var max = spendable(info);
     text("lvConvSpendable", "Spendable: " + fmtAmt(max) + " XLM (leaves the 1 XLM account reserve, 0.5 XLM per entry, and a 0.01 XLM fee buffer).");
     setDisabled(false, "");
-    var amt = $("lvConvAmt"), maxBtn = $("lvConvMax"), qp = $("lvConvQuote"), tp = $("lvConvTrustPreview");
+    var amt = $("lvConvAmt"), slip = $("lvConvSlip"), maxBtn = $("lvConvMax"), qp = $("lvConvQuote"), tp = $("lvConvTrustPreview");
     if (amt) amt.disabled = !info.trust;
+    if (slip) slip.disabled = !info.trust;
     if (maxBtn) maxBtn.disabled = !info.trust;
     if (qp) qp.disabled = !info.trust;
     if (tp) tp.disabled = !!info.trust;
@@ -241,18 +310,20 @@
     if (!(n > 0)) { text("lvConvStat", "Enter an XLM amount greater than zero."); return; }
     if (!info || !info.trust) { text("lvConvStat", "Add a USDC trustline first."); return; }
     if (n > max + 1e-8) { text("lvConvStat", "That amount is above the spendable XLM. Use max spendable so the reserve stays in the account."); return; }
+    var slip = slippageValue();
+    if (!slippageOk(slip)) { text("lvConvStat", "Slippage must be between " + MIN_SLIPPAGE + "% and " + MAX_SLIPPAGE + "%."); return; }
     var send = fmtAmt(n);
     text("lvConvStat", "Getting a quote…");
     quote = null; showQuote(null); updateConfirm(a, info, true);
-    call("/stellar/convert", { direction: "xlm_to_usdc", send_amount: send, slippage_pct: SLIPPAGE, signer: "bot", confirm: false })
+    call("/stellar/convert", { direction: "xlm_to_usdc", send_amount: send, slippage_pct: slip, signer: "bot", confirm: false })
       .then(function (j) {
-        if (!j || j.ok === false) throw new Error((j && j.error) || "Quote failed.");
-        quote = { send_amount: send, dest_amount: j.dest_amount || j.destination_amount, dest_min: j.dest_min, raw: j };
+        if (!j || j.ok === false) throw new Error((j && (j.detail || j.error)) || "Quote failed.");
+        quote = { send_amount: send, dest_amount: j.dest_amount || j.destination_amount, dest_min: j.dest_min, slippage_pct: slip, raw: j };
         showQuote(quote);
         updateConfirm(a, info, true);
-        text("lvConvStat", "Quote ready at 0.5% slippage. Review the expected USDC and minimum received, then confirm.");
+        text("lvConvStat", "Quote ready at " + fmtAmt(slip, 1) + "% slippage. Review the expected USDC and minimum received, then confirm.");
       })
-      .catch(function (e) { text("lvConvStat", (e && e.message) || "Could not get a quote."); });
+      .catch(function (e) { showStatError(e); });
   }
 
   function confirmConvert() {
@@ -267,7 +338,7 @@
     }
     text("lvConvStat", a.network === "public" ? "Submitting the swap of real XLM…" : "Submitting the convert…");
     if (go) go.disabled = true;
-    call("/stellar/convert", { direction: "xlm_to_usdc", send_amount: quote.send_amount, slippage_pct: SLIPPAGE, signer: "bot", confirm: true })
+    call("/stellar/convert", { direction: "xlm_to_usdc", send_amount: quote.send_amount, slippage_pct: quote.slippage_pct, signer: "bot", confirm: true })
       .then(function (j) {
         if (j && j.preview && !j.submitted) {
           text("lvConvStat", "The bridge prepared this swap but did not submit it. On Public, arm Live session first, then confirm again.");
@@ -285,7 +356,7 @@
         sync();
       })
       .catch(function (e) {
-        text("lvConvStat", (e && e.message) || "The convert did not go through.");
+        showStatError(e);
         updateConfirm(a, info, true);
       });
   }
@@ -301,7 +372,7 @@
         var extra = a && a.network === "public" ? " This uses real XLM on Public (about 0.5 XLM stays locked as reserve)." : "";
         text("lvConvStat", "Ready to add a USDC trustline to the bot account." + extra + " Confirm to submit.");
       })
-      .catch(function (e) { text("lvConvStat", (e && e.message) || "Could not preview the trustline."); });
+      .catch(function (e) { showStatError(e); });
   }
 
   function confirmTrust() {
@@ -332,7 +403,7 @@
         sync();
       })
       .catch(function (e) {
-        text("lvConvStat", (e && e.message) || "The trustline was not added.");
+        showStatError(e);
         if (go) go.disabled = false;
       });
   }
@@ -344,11 +415,17 @@
     var tp = $("lvConvTrustPreview"); if (tp) tp.onclick = previewTrust;
     var tg = $("lvConvTrustGo"); if (tg) tg.onclick = confirmTrust;
     var amt = $("lvConvAmt");
-    if (amt) amt.addEventListener("input", function () { quote = null; showQuote(null); updateConfirm(acct(), currentInfo(), true); });
+    if (amt) amt.addEventListener("input", function () { clearQuote(""); });
+    var slip = $("lvConvSlip");
+    if (slip) {
+      if (!slip.value) slip.value = String(DEFAULT_SLIPPAGE);
+      slip.addEventListener("input", function () { clearQuote("Slippage changed. Get a new quote."); });
+      slip.addEventListener("change", function () { clearQuote("Slippage changed. Get a new quote."); });
+    }
     var real = $("lvConvReal");
     if (real) real.addEventListener("change", function () { updateConfirm(acct(), currentInfo(), true); });
   }
 
-  window.AlphaHiveLiveConvert = { init: init, sync: sync };
+  window.AlphaHiveLiveConvert = { init: init, sync: sync, formatHorizonSubmitError: formatHorizonSubmitError };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
