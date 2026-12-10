@@ -18,6 +18,7 @@
   var POLL_MS = 20000;
   var CONTROLS = ["liveTestnetBtn", "liveConfirm", "liveArmBtn", "liveDisarmBtn", "deskRefresh", "deskCancelAll", "deskKill"];
   var timer = null, seq = 0, px = null, pxAt = 0, lastAcct = "";
+  var lastSnap = null;
 
   function $(id) { return document.getElementById(id); }
   function auth() { return window.G6_AUTH || null; }
@@ -169,14 +170,20 @@
       text("lvAcct", "No account signed in.");
       text("lvStat", "");
       lastAcct = "";
+      lastSnap = null;
       paintFund(null);
+      notifyWizard();
       return Promise.resolve(null);
     }
     if (box) box.hidden = false;
     if (sign) sign.hidden = true;
     var key = acct.source + ":" + acct.network + ":" + acct.address;
-    if (key !== lastAcct) { text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—"); lastAcct = key; paintFund(acct); }
-    else paintFund(acct);
+    if (key !== lastAcct) {
+      text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—");
+      lastAcct = key;
+      lastSnap = { pending: true, funded: false, xlm: 0, usdc: 0, trust: false, network: acct.network, source: acct.source, address: acct.address };
+      paintFund(acct);
+    } else paintFund(acct);
     var who = acct.source === "bridge" ? "Bridge bot account" : acct.source === "wallet" ? "Wallet box account" : "Alpha Hive account";
     var netTxt = acct.network === "public" ? "Public network (real funds)" : "Testnet";
     var a = $("lvAcct");
@@ -199,12 +206,34 @@
       if (acct.network === "testnet" && !b.funded && acct.source !== "bridge") bits.push("This is the Testnet view. For real XLM, untick Testnet in the Stellar wallet box.");
       bits.push("Read-only from Horizon at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (p ? " · XLM-USD " + p.price.toFixed(4) + " from " + p.src : "") + ".");
       text("lvStat", bits.join(" "));
+      lastSnap = { pending: false, funded: !!b.funded, xlm: b.xlm, usdc: b.usdc, trust: !!b.trust, network: acct.network, source: acct.source, address: acct.address };
+      notifyWizard();
       return b;
     }).catch(function () {
       if (mine !== seq) return null;
       text("lvStat", "Could not read balances from Horizon. Retrying shortly.");
+      notifyWizard();
       return null;
     });
+  }
+
+  /* Read-only balance snapshot for the setup guide. No keys, no posts. */
+  function snapshot() {
+    if (!lastSnap) return null;
+    return {
+      pending: !!lastSnap.pending,
+      funded: !!lastSnap.funded,
+      xlm: Number(lastSnap.xlm) || 0,
+      usdc: Number(lastSnap.usdc) || 0,
+      trust: !!lastSnap.trust,
+      network: lastSnap.network || "testnet",
+      source: lastSnap.source || "",
+      address: lastSnap.address || ""
+    };
+  }
+  function notifyWizard() {
+    var w = window.AlphaHiveLiveWizard;
+    if (w && typeof w.sync === "function") w.sync();
   }
 
   /* Enable the start-the-bots controls only once the local bridge answers and is unlocked. */
@@ -240,6 +269,7 @@
     gate();
     if (liveMode()) paintBalances();
     notifyConvert();
+    notifyWizard();
   }
 
   function show() {
@@ -272,6 +302,6 @@
     try { k.onChange(function () { if (liveMode()) paint(); }); } catch (e) {}
   }
 
-  window.AlphaHiveLiveView = { init: init, show: show, paint: paint, gate: gate, account: account };
+  window.AlphaHiveLiveView = { init: init, show: show, paint: paint, gate: gate, account: account, snapshot: snapshot };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
