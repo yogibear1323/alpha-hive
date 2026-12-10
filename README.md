@@ -196,7 +196,12 @@ to unlock a session, fund a dedicated bot account, or arm Live session.
        python -m bridge
        TRADING_MODE=SIMULATION_ONLY python web/app.py
 
-   Open http://127.0.0.1:8642, click **Unlock**, then **Live session**. The header shows a lock badge
+   Open http://127.0.0.1:8642/terminal/?mode=live. A setup guide walks through funding the bot
+   with XLM, adding the USDC trustline, swapping XLM to USDC, choosing which bots are ON and a
+   risk level, then arming and starting rounds. **Skip setup guide** and **Open setup guide** stay
+   on the page. The guide never sends, swaps, ticks the real-XLM box, types the mainnet phrase, or
+   arms. You still press those buttons yourself.
+   From the home page, click **Unlock**, then **Live session**. The header shows a lock badge
    and **Log out**. Send, Convert, broker connect and Live arm stay locked until the session is open.
    Connecting a wallet is allowed while locked so a wallet can sign an unlock challenge later.
    Logout or 5 minutes of idle disarms Live and disconnects the wallet.
