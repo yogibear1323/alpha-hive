@@ -76,6 +76,28 @@ describe("usdValue", () => {
     assert.equal(missing.priced, false);
     assert.equal(missing.usd, 0);
   });
+
+  it("counts USDC at $1 for the reported 2 XLM + 9.98215546 USDC balances", () => {
+    const xlm = 2.0000007, usdc = 9.98215546, px = 0.25;
+    const v = w.usdValue({ xlm, usdc }, px);
+    const expected = xlm * px + usdc;
+    assert.ok(Math.abs(v.usd - expected) < 1e-9);
+    assert.ok(v.usd > 10, "USDC alone is about $9.98, so the total cannot be $6.56");
+    assert.equal(v.usdcPart, usdc);
+    assert.ok(Math.abs(v.xlmPart - xlm * px) < 1e-9);
+    // A price that would make XLM-only look like $6.56 must still add the USDC dollars.
+    const high = w.usdValue({ xlm, usdc }, 3.28);
+    assert.ok(Math.abs(high.usd - (xlm * 3.28 + usdc)) < 1e-6);
+    assert.ok(high.usd > 16);
+    assert.notEqual(Number(high.usd.toFixed(2)), 6.56);
+  });
+
+  it("coerces string balances so USDC is not concatenated onto the XLM dollars", () => {
+    const v = w.usdValue({ xlm: "2.0000007", usdc: "9.98215546" }, "0.25");
+    assert.equal(typeof v.usd, "number");
+    assert.ok(Math.abs(v.usd - (2.0000007 * 0.25 + 9.98215546)) < 1e-9);
+    assert.ok(v.usd > 10);
+  });
 });
 
 describe("memo and payment checks", () => {
