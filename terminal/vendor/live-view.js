@@ -181,7 +181,7 @@
     if (key !== lastAcct) {
       text("lvXlm", "—"); text("lvUsdc", "—"); text("lvUsd", "—");
       lastAcct = key;
-      lastSnap = { pending: true, funded: false, xlm: 0, usdc: 0, trust: false, network: acct.network, source: acct.source, address: acct.address };
+      lastSnap = { pending: true, funded: false, xlm: 0, usdc: 0, trust: false, network: acct.network, source: acct.source, address: acct.address, usd: null, xlmUsd: null, priceSrc: "" };
       paintFund(acct);
     } else paintFund(acct);
     var who = acct.source === "bridge" ? "Bridge bot account" : acct.source === "wallet" ? "Wallet box account" : "Alpha Hive account";
@@ -195,10 +195,18 @@
       var b = r[0], p = r[1];
       text("lvXlm", fmt(b.xlm) + " XLM");
       text("lvUsdc", fmt(b.usdc) + " USDC");
-      if (p) {
-        var v = b.usdc + b.xlm * p.price;
+      var xlmN = Number(b.xlm) || 0, usdcN = Number(b.usdc) || 0;
+      var pxN = p && Number(p.price);
+      var priced = pxN > 0;
+      var wlt = window.AlphaHiveStellarWallet;
+      var calc = wlt && wlt.usdValue ? wlt.usdValue({ xlm: xlmN, usdc: usdcN }, priced ? pxN : null) : null;
+      var v = calc ? calc.usd : (usdcN + (priced ? xlmN * pxN : 0));
+      var haveUsd = !!(calc ? calc.priced : (priced || usdcN > 0));
+      if (haveUsd) {
         text("lvUsd", "≈ " + usd(v));
         if (acct.network === "testnet") { var tag = document.createElement("small"); tag.textContent = "testnet, no cash value"; $("lvUsd").appendChild(tag); }
+        var usdEl = $("lvUsd");
+        if (usdEl) usdEl.title = (priced ? (fmt(xlmN) + " XLM × " + usd(pxN) + " + ") : "") + fmt(usdcN) + " USDC × $1";
       } else text("lvUsd", "USD value unavailable");
       var bits = [];
       if (!b.funded) bits.push("Not funded yet");
@@ -206,7 +214,7 @@
       if (acct.network === "testnet" && !b.funded && acct.source !== "bridge") bits.push("This is the Testnet view. For real XLM, untick Testnet in the Stellar wallet box.");
       bits.push("Read-only from Horizon at " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (p ? " · XLM-USD " + p.price.toFixed(4) + " from " + p.src : "") + ".");
       text("lvStat", bits.join(" "));
-      lastSnap = { pending: false, funded: !!b.funded, xlm: b.xlm, usdc: b.usdc, trust: !!b.trust, network: acct.network, source: acct.source, address: acct.address };
+      lastSnap = { pending: false, funded: !!b.funded, xlm: b.xlm, usdc: b.usdc, trust: !!b.trust, network: acct.network, source: acct.source, address: acct.address, usd: haveUsd ? v : null, xlmUsd: priced ? pxN : null, priceSrc: p && p.src ? p.src : "" };
       notifyWizard();
       return b;
     }).catch(function () {
@@ -228,12 +236,16 @@
       trust: !!lastSnap.trust,
       network: lastSnap.network || "testnet",
       source: lastSnap.source || "",
-      address: lastSnap.address || ""
+      address: lastSnap.address || "",
+      usd: lastSnap.usd == null || !isFinite(Number(lastSnap.usd)) ? null : Number(lastSnap.usd),
+      xlmUsd: lastSnap.xlmUsd == null || !isFinite(Number(lastSnap.xlmUsd)) ? null : Number(lastSnap.xlmUsd),
+      priceSrc: lastSnap.priceSrc || ""
     };
   }
   function notifyWizard() {
     var w = window.AlphaHiveLiveWizard;
     if (w && typeof w.sync === "function") w.sync();
+    if (window.G6_PAINT_ACCOUNT) { try { window.G6_PAINT_ACCOUNT(); } catch (e) {} }
   }
 
   /* Enable the start-the-bots controls only once the local bridge answers and is unlocked. */
@@ -288,7 +300,7 @@
     var un = $("lvUnlockBtn");
     if (un) un.onclick = function () { var a = auth(); if (a && !a.public) a.openUnlock("Unlock to use Live session. Real funds stay behind the risk guard, kill switch and daily loss stop."); };
     var rb = $("lvRunBtn");
-    if (rb) rb.onclick = function () { var sb = $("startSess"); if (unlocked() && sb && !sb.disabled) sb.click(); };
+    if (rb) rb.onclick = function () { var sb = $("startSess"); if (sb && !sb.disabled) sb.click(); };
     subscribe();
     /* Repaint right away when the wallet box's Testnet checkbox or account changes. */
     document.addEventListener("change", function (ev) { if (ev.target && ev.target.id === "stellarTestnet" && liveMode()) setTimeout(paint, 50); });

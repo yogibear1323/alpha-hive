@@ -120,16 +120,30 @@
     }
     return { xlm: xlm, usdc: usdc, officialUsdc: officialUsdc, others: others, sendable: sendable, all: all };
   }
+  function asNumber(v) {
+    if (typeof v === "number") return v;
+    if (typeof v === "string" && v.trim() !== "") return Number(v);
+    return NaN;
+  }
+  /* Approx USD = (XLM × USD price) + (USDC × $1).
+     USDC is never multiplied by the XLM price. Balances are coerced to numbers
+     first: a string balance would concatenate (`6.56` + `"9.98"`) and the total
+     would collapse toward the XLM portion alone. */
   function usdValue(balances, xlmUsd) {
-    var xlm = balances && balances.xlm;
-    var usdc = balances && balances.usdc;
-    var pricedXlm = typeof xlmUsd === "number" && isFinite(xlmUsd) && isFinite(xlm);
-    var xlmPart = pricedXlm ? xlm * xlmUsd : 0;
-    var usdcPart = isFinite(usdc) ? usdc : 0;
+    var xlm = asNumber(balances && balances.xlm);
+    var usdc = asNumber(balances && balances.usdc);
+    if (!isFinite(xlm)) xlm = 0;
+    if (!isFinite(usdc)) usdc = 0;
+    var px = asNumber(xlmUsd);
+    var pricedXlm = isFinite(px) && px > 0;
+    var xlmPart = pricedXlm ? xlm * px : 0;
+    var usdcPart = usdc;
     return {
       usd: xlmPart + usdcPart,
-      xlmUsd: pricedXlm ? xlmUsd : null,
-      priced: pricedXlm || (isFinite(usdc) && usdc > 0)
+      xlmPart: xlmPart,
+      usdcPart: usdcPart,
+      xlmUsd: pricedXlm ? px : null,
+      priced: pricedXlm || usdc > 0
     };
   }
   function formatAmount(n, maxFrac) {
@@ -459,21 +473,41 @@
     });
   }
 
-  function fetchXlmUsd() {
+  function dexXlmUsd() {
+    try {
+      var d = root.G6_DEX && root.G6_DEX.getLast && root.G6_DEX.getLast("XLM-USDC");
+      if (typeof d === "number" && isFinite(d) && d > 0.005 && d < 20) return d;
+    } catch (e) {}
+    return null;
+  }
+  function reconcileXlmUsd(px, src) {
+    var dex = dexXlmUsd();
+    if (dex && (px > dex * 3 || px * 3 < dex)) return { px: dex, src: "Stellar DEX" };
+    return { px: px, src: src };
+  }
+  function tapeXlmUsd() {
     try {
       var tape = root.G6_TAPE && root.G6_TAPE.data && root.G6_TAPE.data.XLM;
-      if (tape && tape.px > 0) return Promise.resolve({ px: tape.px, src: tape.src || "tape" });
+      if (tape && tape.px > 0 && /coinbase|kraken/i.test(String(tape.src || ""))) {
+        return reconcileXlmUsd(tape.px, tape.src);
+      }
     } catch (e) {}
+    var dex = dexXlmUsd();
+    if (dex) return { px: dex, src: "Stellar DEX" };
+    return { px: null, src: null };
+  }
+  function fetchXlmUsd() {
     return fetchJson("https://api.exchange.coinbase.com/products/XLM-USD/ticker", 6000).then(function (res) {
-      var px = res.ok ? parseFloat(res.body.price || res.body.last) : NaN;
-      if (px > 0) return { px: px, src: "Coinbase Exchange" };
+      var body = res.body || {};
+      var px = res.ok ? parseFloat(body.price || body.last) : NaN;
+      if (px > 0) return reconcileXlmUsd(px, "Coinbase Exchange");
       return fetchJson("https://api.kraken.com/0/public/Ticker?pair=XLMUSD", 6000).then(function (kr) {
         var k = kr.ok && kr.body && kr.body.result && Object.values(kr.body.result)[0];
         var p2 = k && parseFloat(k.c && k.c[0]);
-        if (p2 > 0) return { px: p2, src: "Kraken" };
-        return { px: null, src: null };
+        if (p2 > 0) return reconcileXlmUsd(p2, "Kraken");
+        return tapeXlmUsd();
       });
-    }).catch(function () { return { px: null, src: null }; });
+    }).catch(function () { return tapeXlmUsd(); });
   }
 
 
@@ -489,12 +523,12 @@
 
   function sourceCaption(source) {
     if (source === "key") {
-      return "Signed in with an Alpha Hive account. Balances are shown only; the virtual trading balance is unchanged.";
+      return "Signed in with an Alpha Hive account in this browser. This is not the bridge bot. Automated live orders never use this key. The virtual Demo starting balance is unchanged.";
     }
     if (source === "wallet") {
-      return "Connected wallet. Balances are shown only; the virtual trading balance is unchanged.";
+      return "Connected browser wallet. This is not the bridge bot. Automated live orders never use this wallet. The virtual Demo starting balance is unchanged.";
     }
-    return "Read-only lookup (not connected). Balances are shown only; the virtual trading balance is unchanged.";
+    return "Read-only lookup (not connected). Balances are shown only. The virtual Demo starting balance is unchanged.";
   }
 
   function convertActionLabel(keySession) {
@@ -575,6 +609,13 @@
     getNetwork: function () { return state && state.network === "testnet" ? "testnet" : "public"; },
     getSource: function () { return (state && state.source) || ""; },
     isConnected: function () { return !!(state && state.connected); },
+    getBalances: function () { return (state && state.balances) || null; },
+    isFunded: function () {
+      var b = state && state.balances;
+      if (!b) return false;
+      return (Number(b.xlm) > 0 || Number(b.usdc) > 0);
+    },
+    paintAccountActions: paintAccountActions,
     disconnect: function () { if (typeof onDisconnect === "function") onDisconnect(); },
     applyKeySession: applyKeySession,
     isOperableSource: isOperableSource,
@@ -659,12 +700,22 @@
     $("stellarXlm").textContent = formatAmount(state.balances.xlm) + " XLM";
     $("stellarUsdc").textContent = formatAmount(state.balances.usdc) + " USDC";
     var usdEl = $("stellarUsd");
+    var partsEl = $("stellarUsdParts");
     if (state.usd && state.usd.priced) {
       var tag = state.network === "testnet" ? " (indicative; testnet has no cash value)" : "";
       usdEl.textContent = formatUsd(state.usd.usd) + tag;
+      var parts = [];
+      if (state.usd.xlmUsd != null) parts.push(formatAmount(state.balances.xlm) + " XLM × " + formatUsd(state.usd.xlmUsd));
+      parts.push(formatAmount(state.balances.usdc) + " USDC × $1");
+      var breakdown = parts.join(" + ");
+      usdEl.title = breakdown;
+      if (partsEl) partsEl.textContent = breakdown;
     } else {
       usdEl.textContent = "USD value unavailable";
+      usdEl.title = "";
+      if (partsEl) partsEl.textContent = "";
     }
+    paintAccountActions();
     var srcEl = $("stellarSource");
     var feed = state.xlmSrc ? " XLM-USD from " + state.xlmSrc + "." : "";
     srcEl.textContent = sourceCaption(state.source) + feed;
@@ -680,6 +731,7 @@
       ul.appendChild(li);
     });
     $("stellarOtherWrap").hidden = !state.balances.others.length;
+    notifyFund();
     var useBtn = $("stellarUseBal");
     var canUse = state.source === "wallet" && state.network === "public" && state.usd && canSetSimBalance(state.usd.usd);
     useBtn.hidden = !canUse;
@@ -733,6 +785,26 @@
     );
   }
 
+  function signedIn() {
+    return !!(root.AlphaHiveKeySession && root.AlphaHiveKeySession.isSignedIn && root.AlphaHiveKeySession.isSignedIn());
+  }
+  function paintAccountActions() {
+    var signed = signedIn();
+    var wallet = state.source === "wallet" && !!state.connected;
+    var hide = signed || wallet || state.source === "key";
+    var connect = $("stellarConnect");
+    var create = $("hiveAccountBtn");
+    var sw = $("stellarSwitch");
+    if (connect) connect.hidden = hide;
+    if (create) create.hidden = hide;
+    if (sw) sw.hidden = !signed;
+  }
+  function notifyFund() {
+    var h = root.G6_HIVE_ACCOUNT;
+    if (h && typeof h.syncFund === "function") {
+      try { h.syncFund(); } catch (e) {}
+    }
+  }
   function clearWallet(disconnectKit) {
     state.connected = false;
     if (state.source === "wallet" || state.source === "key") {
@@ -742,10 +814,11 @@
       state.homeDomain = "";
       state.usd = null;
     }
-    $("stellarConnect").hidden = false;
     $("stellarDisconnect").hidden = true;
     $("stellarSend").hidden = true;
     if ($("stellarConvert")) $("stellarConvert").hidden = true;
+    paintAccountActions();
+    notifyFund();
     if (!state.address) {
       setStat("", "Not connected");
       renderBalances();
@@ -763,7 +836,7 @@
     state.connected = true;
     state.address = address;
     state.source = source;
-    $("stellarConnect").hidden = source === "key" ? false : true;
+    paintAccountActions();
     $("stellarDisconnect").hidden = false;
     $("stellarSend").hidden = false;
     if ($("stellarConvert")) $("stellarConvert").hidden = false;
@@ -798,6 +871,7 @@
           : "Could not read balances (" + (acc.error || "error") + ")";
         setStat("err", why);
         renderBalances();
+        notifyFund();
         return acc;
       }
       state.balances = acc.balances;
@@ -846,7 +920,7 @@
     state.address = addr;
     state.source = "lookup";
     state.connected = false;
-    $("stellarConnect").hidden = false;
+    paintAccountActions();
     $("stellarDisconnect").hidden = true;
     $("stellarSend").hidden = true;
     if ($("stellarConvert")) $("stellarConvert").hidden = true;

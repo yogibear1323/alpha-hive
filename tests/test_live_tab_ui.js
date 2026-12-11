@@ -25,6 +25,20 @@ describe("live tab source", () => {
   it("supports ?mode=live deep links", () => {
     assert.match(src, /m==="live"\|\|q\.has\("live"\)/);
   });
+  it("keeps a live account block, a live primary control, and a collapsible fund panel", () => {
+    assert.match(src, /id="acctTitle"/);
+    assert.match(src, /id="acctVlabel"/);
+    assert.match(src, /id="livePrimaryNote"/);
+    assert.match(src, /id="fundToggle"/);
+    assert.match(src, /id="fundBody"/);
+    assert.match(src, /id="stellarSwitch"/);
+    assert.match(src, /function paintDashAccount\(/);
+    assert.match(src, /Go to arm live session/);
+    const mode = src.slice(src.indexOf("function setMode(which)"), src.indexOf("$(\"modeSingle\").onclick"));
+    assert.doesNotMatch(mode, /balNum"\)\.textContent=money\(parseFloat/);
+    assert.match(view, /usdValue/);
+    assert.match(view, /USDC × \$1/);
+  });
   it("keeps the CSP unchanged (no new hosts)", () => {
     const csp = src.match(/Content-Security-Policy" content="([^"]+)"/)[1];
     assert.equal(csp, "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self' https://horizon.stellar.org https://horizon-testnet.stellar.org https://friendbot.stellar.org https://api.exchange.coinbase.com https://api.kraken.com http://127.0.0.1:8765 http://localhost:8765 http://127.0.0.1:8642 http://localhost:8642; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'");
@@ -101,7 +115,8 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
   async function open(query, opts) {
     opts = opts || {};
     const base = opts.base || SITE;
-    const page = await browser.newPage({ viewport: { width: opts.width || 1280, height: 900 } });
+    const context = await browser.newContext({ bypassCSP: true, viewport: { width: opts.width || 1280, height: 900 } });
+    const page = await context.newPage();
     const seen = { bridge: 0, horizon: [], errors: [] };
     page.on("pageerror", (e) => seen.errors.push(e.message));
     await page.route("**/*", (route) => {
@@ -126,9 +141,9 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
         const issuer = u.hostname === "horizon.stellar.org"
           ? "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
           : "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
-        const bals = [{ asset_type: "native", balance: "123.4567000" }];
+        const bals = [{ asset_type: "native", balance: opts.xlm || "123.4567000" }];
         if (opts.horizonTrust !== false) {
-          bals.unshift({ asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: issuer, balance: "45.5000000" });
+          bals.unshift({ asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: issuer, balance: opts.usdc || "45.5000000" });
         }
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balances: bals, subentry_count: bals.length - 1 }) });
       }
@@ -159,10 +174,16 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     const note = await page.textContent("#lvBridgeNote");
     assert.match(note, /python -m bridge/);
     assert.match(note, /Unlock/);
-    for (const id of ["lvUnlockBtn", "lvRunBtn", "liveTestnetBtn", "liveConfirm", "liveArmBtn", "liveDisarmBtn", "deskRefresh", "deskCancelAll", "deskKill", "startSess"]) {
+    for (const id of ["lvUnlockBtn", "liveTestnetBtn", "liveConfirm", "liveArmBtn", "liveDisarmBtn", "deskRefresh", "deskCancelAll", "deskKill"]) {
       assert.equal(await page.isVisible("#" + id), true, id + " visible");
       assert.equal(await page.isDisabled("#" + id), true, id + " disabled");
     }
+    assert.equal(await page.isVisible("#lvRunBtn"), true);
+    assert.equal(await page.isDisabled("#lvRunBtn"), false);
+    assert.equal(await page.isDisabled("#startSess"), false);
+    assert.match(await page.textContent("#startSess"), /Set up live trading/);
+    assert.doesNotMatch(await page.textContent("#startSess"), /demo session/i);
+    assert.equal(await page.textContent("#lvRunBtn"), await page.textContent("#startSess"));
     assert.equal(await page.getAttribute("#modeLive", "class").then((c) => /\bon\b/.test(c)), true);
     // The view sits above the start-the-bots controls.
     const order = await page.evaluate(() => { const v = document.getElementById("lvBals").parentElement, a = document.getElementById("liveArmBox"); return v.contains(a) && !!(document.getElementById("lvTitle").compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING); });
@@ -201,7 +222,10 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     assert.match(await page.textContent("#lvFundNote"), /Testnet only, no cash value/);
     assert.ok(seen.horizon.length >= 1 && seen.horizon.every((p) => p === "/accounts/" + addr), seen.horizon.join(","));
     // Trading controls stay disabled without the bridge even when signed in.
-    for (const id of ["lvRunBtn", "liveArmBtn", "deskKill", "startSess"]) assert.equal(await page.isDisabled("#" + id), true, id);
+    for (const id of ["liveArmBtn", "deskKill"]) assert.equal(await page.isDisabled("#" + id), true, id);
+    assert.equal(await page.isDisabled("#startSess"), false);
+    assert.match(await page.textContent("#startSess"), /Set up live trading/);
+    assert.doesNotMatch(await page.textContent("#startSess"), /demo session/i);
     assert.equal(seen.bridge, 0);
     assert.deepEqual(seen.errors, []);
     await page.close();
@@ -516,6 +540,96 @@ describe("live tab on the public site with no bridge", { skip: PW ? false : "pla
     const stat = await page.textContent("#lvConvStat");
     assert.match(stat, /Horizon code: tx_failed/);
     assert.match(stat, /trustline/i);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("switches the top-left balance between Live and Demo, hides sign-in when signed in, and collapses a funded deposit QR", async () => {
+    const { page, seen } = await open("?mode=live", { xlm: "2.0000007", usdc: "9.98215546" });
+    await page.waitForFunction(() => document.body.classList.contains("live-session"));
+    assert.equal(await page.textContent("#acctTitle"), "Live account");
+    assert.notEqual((await page.textContent("#balNum")).trim(), "$10,000.00");
+    assert.match(await page.textContent("#acctVlabel"), /not the \$10,000 virtual account/i);
+    assert.doesNotMatch(await page.textContent("#startSess"), /demo session/i);
+    assert.match(await page.textContent("#startSess"), /Set up live trading/);
+    await page.waitForFunction(() => window.AlphaHiveKeySession && typeof AlphaHiveKeySession.generateAccount === "function", null, { timeout: 15000 });
+    const addr = await page.evaluate(() => { const g = AlphaHiveKeySession.generateAccount({ network: "testnet" }); AlphaHiveKeySession.createAccount({ address: g.address, secret: g.secret, network: "testnet" }); return g.address; });
+    await page.waitForFunction(() => document.getElementById("balNum").textContent === "$10.48", null, { timeout: 10000 });
+    assert.match(await page.textContent("#acctAssets"), /2\.0000007 XLM/);
+    assert.match(await page.textContent("#acctAssets"), /9\.9821555 USDC/);
+    assert.match(await page.textContent("#acctAssets"), /USDC × \$1/);
+    assert.match(await page.textContent("#stellarUsd"), /\$10\.48/);
+    assert.match(await page.textContent("#stellarUsdParts"), /USDC × \$1/);
+    assert.doesNotMatch(await page.textContent("#stellarUsd"), /\$6\.56/);
+    assert.equal(await page.isVisible("#stellarConnect"), false);
+    assert.equal(await page.isVisible("#hiveAccountBtn"), false);
+    assert.equal(await page.isVisible("#stellarDisconnect"), true);
+    assert.equal(await page.isVisible("#stellarSwitch"), true);
+    assert.equal(await page.isVisible("#fundToggle"), true);
+    assert.equal(await page.isVisible("#fundBody"), false);
+    assert.match(await page.textContent("#fundToggle"), /Add funds \/ Show deposit address/);
+    assert.equal(await page.getAttribute("#fundToggle", "aria-expanded"), "false");
+    await page.click("#fundToggle");
+    assert.equal(await page.isVisible("#fundBody"), true);
+    assert.equal(await page.textContent("#fundAddr"), addr);
+    assert.match(await page.textContent("#fundToggle"), /Hide deposit address/);
+    assert.equal(await page.getAttribute("#fundToggle", "aria-expanded"), "true");
+    await page.click("#stellarSwitch");
+    assert.equal(await page.isVisible("#hiveAccountOverlay"), true);
+    await page.click("#hiveAccountCancel");
+    await page.click("#modeSession");
+    await page.waitForFunction(() => !document.body.classList.contains("live-session") && document.body.classList.contains("session-mode"));
+    assert.equal(await page.textContent("#acctTitle"), "Virtual account");
+    assert.equal((await page.textContent("#balNum")).trim(), "$10,000.00");
+    assert.equal(await page.textContent("#startSess"), "▶ Run demo session");
+    assert.equal(await page.isDisabled("#startSess"), false);
+    assert.equal(await page.isVisible("#livePrimaryNote"), false);
+    await page.click("#modeLive");
+    await page.waitForFunction(() => document.getElementById("balNum").textContent === "$10.48" && document.getElementById("acctTitle").textContent === "Live account", null, { timeout: 10000 });
+    assert.doesNotMatch(await page.textContent("#startSess"), /demo session/i);
+    assert.match(await page.textContent("#livePrimaryNote"), /browser wallet/);
+    assert.match(await page.textContent("#livePrimaryNote"), /bridge bot/);
+    assert.deepEqual(seen.errors, []);
+    await page.close();
+  });
+
+  it("leads the live primary button into unlock and arm, and offers Run live session only once armed", async () => {
+    const posts = [];
+    let armed = false;
+    const BOT = "GBLGEMGXQ7EXAMPLEBOTACCOUNTAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".slice(0, 56).replace(/[^A-Z2-7]/g, "A");
+    const bridge = (route, u) => {
+      const j = (o) => route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(o) });
+      if (route.request().method() === "POST") posts.push(u.pathname);
+      if (u.pathname === "/setup/status") return j({ ok: true, passphrase_set: true, bot_account: { public_key: BOT, network: "testnet" }, stellar_network: "testnet", session_idle_seconds: 900 });
+      if (u.pathname === "/unlock") return j({ token: "t", expires_in: 900 });
+      if (u.pathname === "/session") return j({ bot_account: { public_key: BOT }, stellar_network: "testnet", stellar_testnet_armed: armed, stellar_armed: false });
+      if (u.pathname === "/stellar/account") return j({ funded: true, xlm: "2.0000007", usdc: "9.98215546" });
+      if (u.pathname === "/stellar/orders") return j({ mode: "OFF", network: "testnet", orders: [], fills: [], open_offers: [], positions: [] });
+      if (u.pathname === "/stellar/mode") return j({ ok: true });
+      return j({});
+    };
+    const { page, seen } = await open("?mode=live", { base: "http://127.0.0.1:8642/terminal/", bridge, xlm: "2.0000007", usdc: "9.98215546" });
+    await page.waitForFunction(() => /Bridge bot account/.test(document.getElementById("lvAcct").textContent), null, { timeout: 10000 });
+    assert.equal(await page.textContent("#startSess"), "Unlock live session");
+    assert.doesNotMatch(await page.textContent("#startSess"), /demo session/i);
+    assert.match(await page.textContent("#livePrimaryNote"), /bridge bot/);
+    await page.click("#startSess");
+    assert.equal(await page.isVisible("#unlockOverlay"), true);
+    await page.fill("#unlockPass", "pass");
+    await page.click("#unlockGo");
+    await page.waitForFunction(() => document.getElementById("startSess").textContent === "Go to arm live session", null, { timeout: 5000 });
+    assert.equal(await page.inputValue("#liveConfirm"), "");
+    await page.click("#startSess");
+    await page.waitForFunction(() => document.activeElement && (document.activeElement.id === "liveArmBox" || document.activeElement.id === "liveConfirm"));
+    assert.equal(await page.inputValue("#liveConfirm"), "");
+    assert.equal(posts.includes("/stellar/mode"), false);
+    armed = true;
+    await page.evaluate(() => window.G6_AUTH.refreshFund());
+    await page.waitForFunction(() => document.getElementById("startSess").textContent === "▶ Run live session", null, { timeout: 5000 });
+    assert.equal(await page.isDisabled("#startSess"), false);
+    assert.equal(await page.textContent("#lvRunBtn"), "▶ Run live session");
+    assert.equal(await page.inputValue("#liveConfirm"), "");
+    assert.equal(posts.includes("/stellar/mode"), false);
     assert.deepEqual(seen.errors, []);
     await page.close();
   });

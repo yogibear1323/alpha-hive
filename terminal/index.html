@@ -222,6 +222,10 @@ details.json pre{margin:8px 0 0;max-height:260px;overflow:auto;background:rgba(0
 .dash{display:grid;grid-template-columns:1fr 1.4fr;gap:16px;margin-top:16px}
 @media(max-width:900px){.dash{grid-template-columns:1fr}}
 .balance{font:900 clamp(30px,5vw,46px)/1.05 var(--mono);color:var(--cyan);text-shadow:0 0 18px rgba(255,182,39,.6)}
+.acct-assets{margin:8px 0 0;font:12px/1.45 var(--mono);color:#f4ead4}
+body.live-session #acctCard{outline:1px solid #ff8c42;outline-offset:2px}
+.live-primary-note{margin:10px 0;padding:8px 10px;font:13px/1.5 var(--sans);color:#f4ead4;background:rgba(18,14,9,.9);border-left:3px solid #ff8c42;border-radius:6px}
+.stellar-usd-parts{display:block;margin-top:4px;font:11px/1.35 var(--mono);color:#f4ead4}
 .kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px}
 .kpi{background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:8px 10px}
 .kpi small{display:block;font:700 10px var(--mono);letter-spacing:1px;color:var(--mute);text-transform:uppercase}
@@ -578,7 +582,8 @@ body.live-session #stellarBox,body.live-session #fundPanel{outline:1px solid #ff
 .wallet-note .lbl{display:block;margin-bottom:4px;font:700 13px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--mute)}
 .wallet-note a{color:var(--honey)}
 .fund-panel{margin-top:16px;padding:16px 16px 18px;border:1px solid rgba(255,182,39,.3);border-radius:12px;background:rgba(0,0,0,.25)}
-.fund-panel h3{margin:0 0 8px;font:800 15px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--honey)}
+.fund-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.fund-panel h3{margin:0;font:800 15px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--honey)}
 .fund-addr{font:13px/1.4 var(--mono);word-break:break-all;color:var(--text)}
 .fund-qr{width:148px;height:148px;margin:12px 0;background:#f4ead4;border-radius:8px;padding:8px}
 .fund-qr svg{width:100%;height:100%;display:block}
@@ -906,10 +911,11 @@ body.reduced .tape-inner{animation:none}
             <label class="stellar-net"><input type="checkbox" id="stellarTestnet"> Testnet</label>
             <span class="hive-net-warn" id="stellarNetWarn" hidden>Public network uses real funds. Use a small dedicated trading account only.</span>
           </div>
-          <p class="stellar-note" id="stellarNote">Balances do not change the virtual Demo balance. Convert XLM to USDC swaps on the Stellar DEX; that USDC is the Live session balance. Live session trades XLM/USDC on the Stellar DEX only, through the local bridge, after you unlock. Wallet-approval mode is semi-automatic (your wallet signs). A dedicated bot account (optional, key only in bridge/.env) can be bridge-signed. Alpha Hive never asks for or stores your secret key.</p>
+          <p class="stellar-note" id="stellarNote">This is the browser wallet. Automated live trading does not use it. Those orders are signed by the bridge bot account, and that key stays in bridge/.env on this computer. Funding this wallet does not fund the bot. Balances here do not change the virtual Demo balance. Convert XLM to USDC swaps on the Stellar DEX. Alpha Hive never asks for or stores your secret key, and the in-browser key is never used for automated live orders.</p>
           <div class="stellar-actions">
             <button class="btn" id="stellarConnect">Connect wallet</button>
             <button class="btn ghost sm" id="hiveAccountBtn" type="button">Create account / Sign in</button>
+            <button class="btn ghost sm" id="stellarSwitch" type="button" hidden>Switch account</button>
             <button class="btn ghost sm" id="stellarFriendbot" type="button" hidden>Fund with Friendbot</button>
             <button class="btn ghost sm" id="stellarDisconnect" hidden>Disconnect</button>
             <button class="btn ghost sm" id="stellarSend" hidden>Send</button>
@@ -923,7 +929,7 @@ body.reduced .tape-inner{animation:none}
             <div class="stellar-bals">
               <div><small>XLM</small><b id="stellarXlm">—</b></div>
               <div><small>USDC</small><b id="stellarUsdc">—</b></div>
-              <div><small>Approx. USD</small><b id="stellarUsd">—</b></div>
+              <div><small>Approx. USD</small><b id="stellarUsd">—</b><span id="stellarUsdParts" class="stellar-usd-parts"></span></div>
             </div>
             <div id="stellarOtherWrap" hidden><div class="label">Other balances</div><ul class="stellar-other" id="stellarOther"></ul></div>
             <div class="stellar-live" id="stellarLiveBox" hidden>
@@ -947,10 +953,15 @@ body.reduced .tape-inner{animation:none}
           <p class="gate-msg" id="stellarGate" hidden>Unlock the local session to Send, Convert, or arm Live session. Connecting a wallet is allowed while locked so you can unlock with a wallet-signed challenge. On the public site, run the local bridge to use Live session. A signed-in Alpha Hive account can use the Fund panel here.</p>
         </div>
         <div class="label" id="sessHelp">Live rounds read real recent candles for each selected token. The ♛ Queen goes <b class="dir long">▲ LONG</b> (BUY) when the analysts expect a rise and <b class="dir short">▼ SHORT</b> (SELL/SHORT) when charts, sentiment and news are bearish, only after the Risk gate fully approves; a “reduce” becomes WAIT and never flips direction. Each trade risks the effective % of the <b>current</b> balance: the average of the active bots’ risk settings, never above the Risk bot’s %. Notional size = risk $ ÷ stop distance, capped at balance × <b>virtual leverage</b> and the optional max position cap, so a stop-out loses about the risk $; margin used = notional ÷ leverage. Longs: stop below, target above; shorts: stop above, target below, P&amp;L = size × (1 − exit/entry). Virtual margin call: a loss can never exceed the balance; the trade closes at the balance limit and later rounds SKIP. Live prices are polled every 3 s for the trade window. Virtual leverage · simulation only, no real orders.</div>
+        <p class="live-primary-note" id="livePrimaryNote" hidden></p>
         <div class="actions" id="sessControls"><button class="btn" id="startSess">▶ Run demo session</button><button class="btn stop" id="stopSess" disabled>■ Stop</button><button class="btn ghost" id="resetSess">Reset</button><button class="btn ghost" id="sumBtn" disabled>Summary</button></div>
       </div>
       <div class="fund-panel" id="fundPanel" hidden>
-          <h3>Fund your account</h3>
+          <div class="fund-head">
+            <h3 id="fundTitle">Fund your account</h3>
+            <button class="btn ghost sm" id="fundToggle" type="button" hidden aria-expanded="false" aria-controls="fundBody">Add funds / Show deposit address</button>
+          </div>
+          <div id="fundBody">
           <p class="stellar-note" id="fundIntro">This is the dedicated bot account’s public address, if one is configured on the local bridge. A brand-new account does not exist on-chain until it receives at least 1 XLM (2+ XLM plus 0.5 XLM for a USDC trustline is recommended). No memo is needed. Deposit from any wallet or exchange, then swap to USDC.</p>
           <div class="fund-addr" id="fundAddr">No bot account configured. Connect your own wallet and use Convert, or create a bot account with <code>python -m bridge create-bot-account</code>.</div>
           <button class="btn ghost sm" id="fundCopy" type="button" hidden>Copy address</button>
@@ -960,6 +971,7 @@ body.reduced .tape-inner{animation:none}
             <button class="btn" id="fundFriendbot" type="button" hidden>Fund with Friendbot</button>
             <button class="btn" id="fundWatch" type="button" hidden>Check for deposit</button>
             <button class="btn" id="fundSwap" type="button" hidden>Swap to USDC</button>
+          </div>
           </div>
         </div>
 
@@ -975,10 +987,11 @@ body.reduced .tape-inner{animation:none}
 
   <section class="session" id="sessionDash">
     <div class="dash">
-      <div class="card">
-        <h2>Virtual account</h2>
-        <div class="vlabel">Virtual balance · live public prices from the Stellar DEX (Horizon) and Coinbase/Kraken · no real orders · not financial advice</div>
+      <div class="card" id="acctCard">
+        <h2 id="acctTitle">Virtual account</h2>
+        <div class="vlabel" id="acctVlabel">Virtual balance · live public prices from the Stellar DEX (Horizon) and Coinbase/Kraken · no real orders · not financial advice</div>
         <div class="balance" id="balNum">$10,000.00</div>
+        <p class="acct-assets" id="acctAssets" hidden></p>
         <div class="kpis">
           <div class="kpi"><small>Session P&amp;L</small><b id="kPnl" class="flat">$0.00</b></div>
           <div class="kpi"><small>Round</small><b id="kRound">0 / 0</b></div>
@@ -1798,7 +1811,7 @@ function drawEquity(n,partial){
 }
 async function animEquity(n){ const t0=performance.now(), d=450*SPEED+50; while(true){ const p=Math.min(1,(performance.now()-t0)/d); drawEquity(n,p); if(p>=1) break; await sleep(25);} }
 let balShown=0;
-async function animBalance(to){ const from=balShown, t0=performance.now(), d=700*SPEED+80; while(true){ const p=Math.min(1,(performance.now()-t0)/d), e=1-Math.pow(1-p,3); balShown=from+(to-from)*e; $("balNum").textContent=money(balShown); if(p>=1) break; await sleep(25);} }
+async function animBalance(to){ if(document.body.classList.contains("live-session")){ balShown=to; return; } const from=balShown, t0=performance.now(), d=700*SPEED+80; while(true){ const p=Math.min(1,(performance.now()-t0)/d), e=1-Math.pow(1-p,3); balShown=from+(to-from)*e; $("balNum").textContent=money(balShown); if(p>=1) break; await sleep(25);} }
 let sessionStop=false;
 /* ---- per-bot risk % (0.1-10, of the CURRENT virtual balance); Risk bot's % is the ceiling ---- */
 const RISK_KEYS=["scout","news","sentiment","charts","risk","decision"], VOTERS=["scout","news","sentiment","charts","decision"];
@@ -1965,6 +1978,7 @@ const HiveAccount=(()=>{
   let pending=null; // {address, secret, network} shown on the reveal step only; never stored
   let secretShown=true;
   let wantSignup=false;
+  let fundOpen=false;
   const FRIENDBOT="https://friendbot.stellar.org";
   function ks(){ return window.AlphaHiveKeySession; }
   function msg(t){ if($("hiveAccountMsg")) $("hiveAccountMsg").textContent=t||""; }
@@ -1980,6 +1994,9 @@ const HiveAccount=(()=>{
     if(warn) warn.hidden=!(on && s.network()==="public");
     const fb=$("stellarFriendbot");
     if(fb) fb.hidden=!(on && s.network()==="testnet");
+    paintWalletButtons();
+    const W=window.AlphaHiveStellarWallet;
+    if(on && W && W.applyKeySession && (!W.getAddress || W.getAddress()!==s.address())) W.applyKeySession();
     paintFund();
     if(window.AlphaHiveLiveView&&document.body.classList.contains("live-session")) AlphaHiveLiveView.paint();
   }
@@ -2164,7 +2181,37 @@ const HiveAccount=(()=>{
     if($("fundStat")) $("fundStat").textContent=test
       ? "Send testnet XLM to this address, or fund with Friendbot. Scan the QR from another wallet. Testnet XLM has no cash value."
       : "Send XLM to this address from another wallet or exchange. Scan the QR. No memo is needed.";
-    if(opts.scroll){ try{ panel.scrollIntoView({behavior:"smooth",block:"start"}); }catch(e){} }
+    syncFund();
+    if(opts.scroll && !($("fundBody")&&$("fundBody").hidden)){ try{ panel.scrollIntoView({behavior:"smooth",block:"start"}); }catch(e){} }
+  }
+  function paintWalletButtons(){
+    const s=ks(); const on=!!(s&&s.isSignedIn());
+    const W=window.AlphaHiveStellarWallet;
+    const wallet=!!(W&&W.isConnected&&W.isConnected()&&W.getSource&&W.getSource()==="wallet");
+    const hide=on||wallet;
+    if($("stellarConnect")) $("stellarConnect").hidden=hide;
+    if($("hiveAccountBtn")) $("hiveAccountBtn").hidden=hide;
+    if($("stellarSwitch")) $("stellarSwitch").hidden=!on;
+  }
+  function setFundChrome(funded){
+    const body=$("fundBody"), tog=$("fundToggle");
+    if(!body||!tog) return;
+    if(!funded){
+      tog.hidden=true; body.hidden=false; tog.setAttribute("aria-expanded","true");
+      return;
+    }
+    tog.hidden=false;
+    body.hidden=!fundOpen;
+    tog.setAttribute("aria-expanded", fundOpen?"true":"false");
+    tog.textContent=fundOpen?"Hide deposit address":"Add funds / Show deposit address";
+  }
+  function syncFund(){
+    const W=window.AlphaHiveStellarWallet;
+    setFundChrome(!!(W&&W.isFunded&&W.isFunded()));
+  }
+  function toggleFund(){
+    fundOpen=!fundOpen;
+    syncFund();
   }
   function continueToTerminal(){
     if(!pending){ msg("Generate an account first."); return; }
@@ -2225,6 +2272,8 @@ const HiveAccount=(()=>{
   function init(){
     paint();
     if($("hiveAccountBtn")) $("hiveAccountBtn").onclick=()=>open();
+    if($("stellarSwitch")) $("stellarSwitch").onclick=()=>open({signin:true});
+    if($("fundToggle")) $("fundToggle").onclick=toggleFund;
     if($("keySignInBtn")) $("keySignInBtn").onclick=()=>open({signin:true});
     if($("hiveAccountCancel")) $("hiveAccountCancel").onclick=()=>close();
     if($("hiveAccountGo")) $("hiveAccountGo").onclick=submit;
@@ -2247,13 +2296,13 @@ const HiveAccount=(()=>{
     if(params.has("signup")) setTimeout(()=>open({generate:true}),200);
     else if(params.has("signin")) setTimeout(()=>open({signin:true}),200);
   }
-  return {init,open,close,logout,paint,paintFund,onVendorsReady,generate};
+  return {init,open,close,logout,paint,paintFund,onVendorsReady,generate,syncFund,setFundChrome};
 })();
 window.G6_HIVE_ACCOUNT=HiveAccount;
 
 // ---- Local session unlock (passphrase today; wallet-signature hook is ready) ----
 
-const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,public:false};
+const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,public:false,stellarArmed:{testnet:false,mainnet:false}};
   const PUBLIC=/(^|\.)github\.io$/i.test(location.hostname)||!/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   st.public=PUBLIC;
   const LIVE_PHRASE="I UNDERSTAND THIS IS REAL MONEY";
@@ -2315,9 +2364,10 @@ const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,publ
     try{ if(!PUBLIC) await call("/logout",{method:"POST"}); }catch(e){}
     disconnectWallet();
     const arm=$("liveArm"); if(arm) arm.checked=false;
+    st.stellarArmed={testnet:false,mainnet:false};
     document.body.classList.remove("live-session");
     if($("modeLive")) $("modeLive").classList.remove("on");
-    paint(); if($("fundStat")) $("fundStat").textContent=why==="idle"?"Locked after idle. Unlock to continue.":"Logged out. Live session disarmed.";
+    paint(); if(window.G6_PAINT_ACCOUNT) G6_PAINT_ACCOUNT(); if($("fundStat")) $("fundStat").textContent=why==="idle"?"Locked after idle. Unlock to continue.":"Logged out. Live session disarmed.";
   }
   function requireUnlocked(action){
     if(PUBLIC){ needBridge(); return false; }
@@ -2336,6 +2386,7 @@ const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,publ
     const panel=$("fundPanel"); if(!panel||PUBLIC||!st.token) return;
     try{
       const s=await call("/session");
+      st.stellarArmed={testnet:!!s.stellar_testnet_armed, mainnet:!!s.stellar_armed};
       const bot=s.bot_account;
       const net=s.stellar_network||"testnet";
       if($("liveArmBox")) $("liveArmBox").hidden=!document.body.classList.contains("live-session");
@@ -2352,29 +2403,31 @@ const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,publ
         if(!bits.length) bits.push("Live is off. Demo is the default.");
         $("liveArmStat").textContent=bits.join(" · ")+" · network "+net;
       }
-      if(!bot){ if($("fundAddr")) $("fundAddr").textContent="No bot account configured. Connect your own wallet and use Convert, or run python -m bridge create-bot-account --allowlist G…"; if($("fundCopy")) $("fundCopy").hidden=true; if($("fundQr")) $("fundQr").hidden=true; if($("fundWatch")) $("fundWatch").hidden=true; if($("fundSwap")) $("fundSwap").hidden=true; if($("fundStat")) $("fundStat").textContent="Unlocked. Optional bot account is not set."; return; }
+      if(!bot){ if($("fundAddr")) $("fundAddr").textContent="No bot account configured. Connect your own wallet and use Convert, or run python -m bridge create-bot-account --allowlist G…"; if($("fundCopy")) $("fundCopy").hidden=true; if($("fundQr")) $("fundQr").hidden=true; if($("fundWatch")) $("fundWatch").hidden=true; if($("fundSwap")) $("fundSwap").hidden=true; if($("fundStat")) $("fundStat").textContent="Unlocked. Optional bot account is not set."; if(window.G6_HIVE_ACCOUNT&&G6_HIVE_ACCOUNT.setFundChrome) G6_HIVE_ACCOUNT.setFundChrome(false); if(window.G6_SESS_REPAINT) G6_SESS_REPAINT(); return; }
       if($("fundAddr")) $("fundAddr").textContent=bot.public_key;
       if($("fundCopy")) $("fundCopy").hidden=false;
       try{ const q=await call("/setup/bot-qr"); if(q.svg&&$("fundQr")){ $("fundQr").innerHTML=q.svg; $("fundQr").hidden=false; } }catch(e){}
       if($("fundWatch")) $("fundWatch").hidden=false;
       await checkDeposit(false);
+      if(window.G6_SESS_REPAINT) G6_SESS_REPAINT();
     }catch(e){ if($("fundStat")) $("fundStat").textContent=e.message||String(e); }
   }
   async function checkDeposit(manual){
     try{
       const a=await call("/stellar/account");
-      if(!a.funded){ if($("fundStat")) $("fundStat").textContent="Waiting for a deposit. The account is not on-chain yet."; if($("fundSwap")) $("fundSwap").hidden=true; return; }
+      if(!a.funded){ if($("fundStat")) $("fundStat").textContent="Waiting for a deposit. The account is not on-chain yet."; if($("fundSwap")) $("fundSwap").hidden=true; if(window.G6_HIVE_ACCOUNT&&G6_HIVE_ACCOUNT.setFundChrome) G6_HIVE_ACCOUNT.setFundChrome(false); return; }
       if($("fundStat")) $("fundStat").textContent="Deposit detected · XLM "+(a.xlm||"—")+" · USDC "+(a.usdc||"—")+(a.has_usdc_trustline?"":" · no USDC trustline yet");
       if($("fundSwap")) $("fundSwap").hidden=false;
+      if(window.G6_HIVE_ACCOUNT&&G6_HIVE_ACCOUNT.setFundChrome) G6_HIVE_ACCOUNT.setFundChrome(true);
     }catch(e){ if(manual&&$("fundStat")) $("fundStat").textContent=e.message||String(e); }
   }
   async function armTestnet(){ if(!requireUnlocked("Unlock to arm a testnet session.")) return;
-    try{ const j=await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"TESTNET"})}); if($("liveArmStat")) $("liveArmStat").textContent="Testnet session armed."; }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
+    try{ const j=await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"TESTNET"})}); st.stellarArmed.testnet=true; st.stellarArmed.mainnet=false; if($("liveArmStat")) $("liveArmStat").textContent="Testnet session armed."; if(window.G6_SESS_REPAINT) G6_SESS_REPAINT(); }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
   async function armLive(){ if(!requireUnlocked("Unlock to arm Live session.")) return;
     const phrase=(($("liveConfirm")&&$("liveConfirm").value)||"").trim();
-    try{ const j=await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"LIVE",confirm:phrase})}); if($("liveArmStat")) $("liveArmStat").textContent="MAINNET Live session armed. Real funds are at risk."; }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
+    try{ const j=await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"LIVE",confirm:phrase})}); st.stellarArmed.mainnet=true; st.stellarArmed.testnet=false; if($("liveArmStat")) $("liveArmStat").textContent="MAINNET Live session armed. Real funds are at risk."; if(window.G6_SESS_REPAINT) G6_SESS_REPAINT(); }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
   async function disarmLive(){ if(!st.token) return;
-    try{ await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"OFF"})}); if($("liveArmStat")) $("liveArmStat").textContent="Live disarmed."; }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
+    try{ await call("/stellar/mode",{method:"POST",body:JSON.stringify({mode:"OFF"})}); st.stellarArmed={testnet:false,mainnet:false}; if($("liveArmStat")) $("liveArmStat").textContent="Live disarmed."; if(window.G6_SESS_REPAINT) G6_SESS_REPAINT(); }catch(e){ if($("liveArmStat")) $("liveArmStat").textContent=e.message; } }
   function gateClick(id, msg){
     const el=$(id); if(!el) return;
     el.addEventListener("click", ev=>{ if(PUBLIC){ ev.preventDefault(); ev.stopImmediatePropagation(); needBridge(); return; } if(!st.token){ ev.preventDefault(); ev.stopImmediatePropagation(); openUnlock(msg); } else bumpIdle(); }, true);
@@ -2411,7 +2464,7 @@ const Auth=(()=>{ const st={token:null,idleMs:300000,timer:null,status:null,publ
     if($("liveDisarmBtn")) $("liveDisarmBtn").onclick=disarmLive;
     refreshStatus();
   }
-  return {init, token:()=>st.token, unlocked:()=>!!st.token, openUnlock, closeUnlock, logout, unlockWithWallet, requireUnlocked, public:PUBLIC, call, refreshFund, bumpIdle, refreshStatus, status:()=>st.status||null};
+  return {init, token:()=>st.token, unlocked:()=>!!st.token, liveArmed:()=>!!(st.stellarArmed&&(st.stellarArmed.testnet||st.stellarArmed.mainnet)), openUnlock, closeUnlock, logout, unlockWithWallet, requireUnlocked, public:PUBLIC, call, refreshFund, bumpIdle, refreshStatus, status:()=>st.status||null};
 })();
 window.G6_AUTH=Auth;
 
@@ -2514,21 +2567,120 @@ const Score=(()=>{ const KEY="alphaHive.scoreboard.v1", MAX=2000, FLAT=0.0005, M
 })();
 window.G6_SCORE=Score;
 
-function sessLabel(){ const live=$("inFeed").value==="live";
-  const txt = !live ? "Virtual balance · fictional price paths · not a backtest or prediction"
+function virtualVlabel(){ const live=$("inFeed").value==="live";
+  return !live ? "Virtual balance · fictional price paths · not a backtest or prediction"
     : Feed.offline ? "Virtual balance · Offline: simulated prices (live feed unavailable) · no real orders · not financial advice"
-    : `Virtual balance · live public prices from ${Feed.source||"Coinbase Exchange"} · no real orders · not financial advice`;
-  document.querySelectorAll(".vlabel").forEach(v=>v.textContent=txt);
+    : `Virtual balance · live public prices from ${Feed.source||"Coinbase Exchange"} · no real orders · not financial advice`; }
+let SESS_HELP_DEMO=null;
+function paintSessHelp(){
+  const el=$("sessHelp"); if(!el) return;
+  if(SESS_HELP_DEMO==null) SESS_HELP_DEMO=el.innerHTML;
+  if(!document.body.classList.contains("live-session")){ el.innerHTML=SESS_HELP_DEMO; return; }
+  el.textContent="This is the Live session, not a demo. The button below is the live control. The signed-in browser wallet can send and convert, but it is not the bot that places automated live orders. That bot’s key stays in bridge/.env on this computer, and this page never uses the in-browser key for those orders. Funding the browser wallet does not fund the bot. If the bridge is not connected, unlocked, or armed, the button leads to that step. Arming stays manual: on testnet press Arm testnet session; on mainnet type I UNDERSTAND THIS IS REAL MONEY yourself and press Arm. This page never types that phrase and never arms for you.";
+}
+function trimAmt(n){ n=Number(n); if(!isFinite(n)) return "—"; const s=n.toFixed(7).replace(/\.?0+$/,""); return s==="-0"?"0":s; }
+function paintDashAccount(){
+  const live=document.body.classList.contains("live-session");
+  const title=$("acctTitle"), vlab=$("acctVlabel"), assets=$("acctAssets"), card=$("acctCard");
+  if(card) card.classList.toggle("live-account", live);
+  if(!live){
+    if(title) title.textContent="Virtual account";
+    if(vlab) vlab.textContent=virtualVlabel();
+    if(assets){ assets.hidden=true; assets.textContent=""; }
+    if(!running){
+      const n=S?S.bal:parseFloat($("inBal")&&$("inBal").value);
+      if($("balNum")) $("balNum").textContent=balOk(n)?money(n):"unavailable";
+      if(!S && $("pnlTape")) $("pnlTape").textContent="Press Run demo session.";
+    }
+    return;
+  }
+  if(!running && !S && $("pnlTape")) $("pnlTape").textContent="Use the live control below the Stellar wallet.";
+  if(title) title.textContent="Live account";
+  const snap=window.AlphaHiveLiveView&&AlphaHiveLiveView.snapshot&&AlphaHiveLiveView.snapshot();
+  const netPub=!!(snap&&snap.network==="public");
+  if(vlab) vlab.textContent=netPub
+    ? "Live balance · XLM + USDC on Stellar · approximate USD · real funds · not financial advice"
+    : "Live balance · XLM + USDC · approximate USD · not the $10,000 virtual account · not financial advice";
+  if(!snap){
+    if($("balNum")) $("balNum").textContent="—";
+    if(assets){ assets.hidden=false; assets.textContent="No live account yet. Sign in, or start the local bridge to use the bot account."; }
+    return;
+  }
+  if(snap.pending){
+    if($("balNum")) $("balNum").textContent="…";
+    if(assets){ assets.hidden=false; assets.textContent="Reading the live account from Horizon…"; }
+    return;
+  }
+  const priced=snap.usd!=null&&isFinite(Number(snap.usd));
+  if(!(snap.funded||snap.xlm>0||snap.usdc>0)){
+    if($("balNum")) $("balNum").textContent="—";
+    if(assets){ assets.hidden=false; assets.textContent="This live account is not funded yet."; }
+    return;
+  }
+  if($("balNum")) $("balNum").textContent=priced?money(Number(snap.usd)):"—";
+  if(assets){
+    assets.hidden=false;
+    const who=snap.source==="bridge"?"Bridge bot":snap.source==="wallet"?"Browser wallet":snap.source==="key"?"Signed-in account":"Account";
+    const px=snap.xlmUsd!=null?(" · "+trimAmt(snap.xlm)+" XLM × $"+Number(snap.xlmUsd).toFixed(4)+(snap.priceSrc?" ("+snap.priceSrc+")":"")+" + "+trimAmt(snap.usdc)+" USDC × $1"):(" · "+trimAmt(snap.usdc)+" USDC at $1 (XLM price unavailable)");
+    assets.textContent=who+" · "+trimAmt(snap.xlm)+" XLM · "+trimAmt(snap.usdc)+" USDC"+px;
+  }
+}
+window.G6_PAINT_ACCOUNT=paintDashAccount;
+function livePrimary(){
+  const auth=window.G6_AUTH;
+  const pub=!auth||!!auth.public;
+  const bridge=!!(auth&&auth.status&&auth.status());
+  const on=!!(auth&&auth.unlocked&&auth.unlocked());
+  const armed=!!(auth&&auth.liveArmed&&auth.liveArmed());
+  const stopping=sessState==="stopping", runningNow=sessState==="running"||stopping;
+  if(runningNow) return {step:"running", label:"▶ Run live session", disabled:true};
+  if(sessState==="complete") return {step:"complete", label:"✔ Complete", disabled:true};
+  if(pub||!bridge) return {step:"bridge", label:"Set up live trading", disabled:false};
+  if(!on) return {step:"unlock", label:"Unlock live session", disabled:false};
+  if(!armed) return {step:"arm", label:"Go to arm live session", disabled:false};
+  return {step:"run", label:sessState==="stopped"?"▶ Resume":"▶ Run live session", disabled:false};
+}
+function applyLiveButtons(){
+  const note=$("livePrimaryNote");
+  const live=document.body.classList.contains("live-session");
+  if(!live){ if(note) note.hidden=true; return; }
+  const p=livePrimary();
+  const start=$("startSess");
+  if(start){ start.disabled=p.disabled; start.textContent=p.label; }
+  const rb=$("lvRunBtn");
+  if(rb){ rb.disabled=p.disabled; rb.textContent=p.label; }
+  if(!note) return;
+  note.hidden=false;
+  const snap=window.AlphaHiveLiveView&&AlphaHiveLiveView.snapshot&&AlphaHiveLiveView.snapshot();
+  const src=snap&&snap.source;
+  let who;
+  if(src==="bridge") who="Live orders use the bridge bot account, not the browser wallet. The in-browser key is never used for automated trading.";
+  else if(src==="key"||src==="wallet") who="You are signed in to a browser wallet. That wallet can send and convert. It is not the trading bot. Automated live orders are signed only by the bridge bot account, whose key stays in bridge/.env. Funding this wallet does not fund the bot. The balance at the top of this tab must say Bridge bot account before a round can send a live order.";
+  else who="Sign in to see a wallet balance. Automated live orders use the bridge bot account on this computer, not the browser wallet.";
+  const step=p.step==="bridge"?" Press Set up live trading for the local commands."
+    :p.step==="unlock"?" Press Unlock live session. Arming is still a separate step after that."
+    :p.step==="arm"?" Press Go to arm live session to jump to the arming box. On mainnet you still type the confirmation phrase yourself. Nothing is armed until you press Arm."
+    :p.step==="run"?" The session is armed. Press Run live session when you want rounds to start."
+    :"";
+  note.textContent=who+step;
+}
+window.G6_LIVE_PRIMARY=livePrimary;
+function sessLabel(){ const live=$("inFeed").value==="live";
+  const txt=virtualVlabel();
+  document.querySelectorAll(".vlabel").forEach(v=>{ if(v.id==="acctVlabel") return; v.textContent=txt; });
   const pt=$("posTitle"); if(pt) pt.textContent = !live ? "Simulated position · fictional price path" : Feed.offline ? "Simulated position · offline simulated prices" : "Simulated position · live public prices";
-  Feed.paint(); }
+  Feed.paint(); paintSessHelp(); paintDashAccount(); }
 window.G6_SESS_REPAINT=()=>setSessState(sessState);
 function setSessState(st){ sessState=st;
   setRunChip(st==="running"?"running":st==="stopping"?"stopping":st==="stopped"||st==="complete"?"stopped":"idle");
   const run=st==="running"||st==="stopping";
-  $("startSess").disabled = run || st==="complete";
-  $("startSess").textContent = st==="stopped" ? "▶ Resume" : st==="complete" ? "✔ Complete" : "▶ Run demo session";
-  if(document.body.classList.contains("live-session") && !(window.G6_AUTH&&!G6_AUTH.public&&G6_AUTH.unlocked())) $("startSess").disabled=true;
-  if($("lvRunBtn")){ $("lvRunBtn").disabled=$("startSess").disabled; $("lvRunBtn").textContent=$("startSess").textContent.replace("demo session","live session"); }
+  const live=document.body.classList.contains("live-session");
+  if(live) applyLiveButtons();
+  else {
+    $("startSess").disabled = run || st==="complete";
+    $("startSess").textContent = st==="stopped" ? "▶ Resume" : st==="complete" ? "✔ Complete" : "▶ Run demo session";
+    if($("livePrimaryNote")) $("livePrimaryNote").hidden=true;
+  }
   $("stopSess").disabled = st!=="running"; $("resetSess").disabled = run; $("sumBtn").disabled = run || !(S&&S.rows.length);
   ["runBtn","resetBtn","modeSingle","modeSession","modeLive","inBal"].forEach(id=>$(id).disabled = run || (id==="inBal" && !!S));
   ["inFeed","inSeed"].forEach(id=>$(id).disabled = run || !!S);
@@ -2536,7 +2688,7 @@ function setSessState(st){ sessState=st;
 function newSession(){
   const rawBal=parseFloat($("inBal").value), start=isFinite(rawBal)?rawBal:NaN, seed=parseInt($("inSeed").value)||7, rng=mulberry32(seed), lim=Math.max(0,parseInt($("inRounds").value)||0);
   S={start,bal:start,seed,rng,deck:makeDeck(rng,lim||8),round:0,rows:[],trades:0,wins:0,dirN:{L:0,S:0},dirW:{L:0,S:0},feed:$("inFeed").value};
-  eqPts=[balOk(start)?start:0]; balShown=balOk(start)?start:0; $("balNum").textContent=balOk(start)?money(start):"unavailable"; renderRisk(); $("ledger").innerHTML=""; $("sumLine").textContent=""; $("kPnl").textContent="$0.00"; $("kPnl").className="flat"; $("kWins").textContent="0 · 0";
+  eqPts=[balOk(start)?start:0]; balShown=balOk(start)?start:0; if(document.body.classList.contains("live-session")) paintDashAccount(); else $("balNum").textContent=balOk(start)?money(start):"unavailable"; renderRisk(); $("ledger").innerHTML=""; $("sumLine").textContent=""; $("kPnl").textContent="$0.00"; $("kPnl").className="flat"; $("kWins").textContent="0 · 0";
 }
 function eqN(){ const lim=Math.max(0,parseInt($("inRounds").value)||0); return lim||Math.max(10,eqPts.length); }
 function sumLine(frozenAt){ if(!S) return; const c={BUY:0,WAIT:0,SKIP:0,SHORT:0}; S.rows.forEach(x=>c[callKey(x.call)]++); const wr=(k)=>S.dirN&&S.dirN[k]?Math.round(S.dirW[k]/S.dirN[k]*100)+"% ("+S.dirW[k]+"/"+S.dirN[k]+")":"—"; const tot=balOk(S.start)&&isFinite(S.bal)?S.bal-S.start:0;
@@ -2660,13 +2812,13 @@ async function runLoop(){
   }
   BOOT.static.balance=savedBal; SPEED=BASE_SPEED; running=false; FX.setActive(null);
   BOTS.forEach(b=>{ const el=$("bot-"+b.key); if(el.classList.contains("work")) setState(b.key,"no","STOPPED"); });
-  if(sessionStop){ $("balNum").textContent=money(S.bal); balShown=S.bal; drawEquity(eqN()); sumLine(new Date().toLocaleTimeString()); setSessState("stopped"); }
+  if(sessionStop){ balShown=S.bal; if(document.body.classList.contains("live-session")) paintDashAccount(); else $("balNum").textContent=money(S.bal); drawEquity(eqN()); sumLine(new Date().toLocaleTimeString()); setSessState("stopped"); }
   else { setSessState("complete"); sumLine(); if(S.rows.length && balOk(S.start)) await showSummary(S.start,S.bal,S.rows,S.trades,S.wins, S.feed==="live" ? "live public prices from "+(Feed.source||"Coinbase Exchange") : "seed "+S.seed); }
   loadHistory();
 }
 function stopSession(){ if(sessState!=="running") return; sessionStop=true; Feed.abort(); setSessState("stopping"); }
 function resetSession(){ if(running) return; S=null; setPosDir(null); setDirChip(null); TT.hide(); HIVE.reset(); eqPts=[]; $("ledger").innerHTML=""; $("sumLine").textContent=""; $("kRound").textContent="0 / 0"; $("kPnl").textContent="$0.00"; $("kPnl").className="flat"; $("kWins").textContent="0 · 0";
-  $("balNum").textContent=balOk(parseFloat($("inBal").value))?money(parseFloat($("inBal").value)):"unavailable"; balShown=0; drawEquity(1); drawPos(null,0,"PRESS RUN DEMO SESSION"); $("pnlTape").textContent="Press Run demo session."; setSessState("idle"); sessLabel(); resetFloor(); markPaused(); renderRisk(); setCoinLine("Analyzing: —"); }
+  balShown=0; drawEquity(1); drawPos(null,0,document.body.classList.contains("live-session")?"LIVE SESSION · XLM/USDC ON STELLAR DEX":"PRESS RUN DEMO SESSION"); $("pnlTape").textContent=document.body.classList.contains("live-session")?"Use the live control below.":"Press Run demo session."; setSessState("idle"); sessLabel(); resetFloor(); markPaused(); renderRisk(); setCoinLine("Analyzing: —"); }
 window.G6_SESSION=()=>S && {start:S.start,bal:S.bal,round:S.round,rows:S.rows.map(x=>({...x})),trades:S.trades,wins:S.wins,state:sessState,eq:eqPts.slice()};
 function maxDrawdown(pts){ let peak=pts[0], dd=0; for(const v of pts){ peak=Math.max(peak,v); dd=Math.max(dd,(peak-v)/peak); } return dd*100; }
 async function showSummary(start,end,rows,trades,wins,seed){
@@ -2692,7 +2844,27 @@ async function showSummary(start,end,rows,trades,wins,seed){
     if(p>=1) break; await sleep(30); }
 }
 $("closeSum").onclick=()=>$("summary").classList.remove("show");
-$("startSess").onclick=runLoop; if(window.G6_HIVE_ACCOUNT) HiveAccount.init(); if(window.G6_AUTH) Auth.init(); Broker.init(); Score.init();
+function onStartSess(){
+  if(!document.body.classList.contains("live-session")){ runLoop(); return; }
+  const p=livePrimary();
+  if(p.disabled||p.step==="running"||p.step==="complete") return;
+  if(p.step==="run"){ runLoop(); return; }
+  if(p.step==="unlock"){
+    if(window.G6_AUTH) G6_AUTH.openUnlock("Unlock to arm and run a live session. Real orders stay behind the risk guard, kill switch and daily loss stop.");
+    return;
+  }
+  if(p.step==="arm"){
+    const box=$("liveArmBox");
+    if(box){ box.hidden=false; try{ box.scrollIntoView({behavior:"smooth",block:"center"}); }catch(e){} }
+    const c=$("liveConfirm");
+    if(c&&!c.hidden) c.focus();
+    else if(box) box.focus();
+    return;
+  }
+  const n=$("lvBridgeNote");
+  if(n){ if(n.tabIndex<0) n.tabIndex=-1; try{ n.scrollIntoView({behavior:"smooth",block:"center"}); }catch(e){} n.focus(); }
+}
+$("startSess").onclick=onStartSess; if(window.G6_HIVE_ACCOUNT) HiveAccount.init(); if(window.G6_AUTH) Auth.init(); Broker.init(); Score.init();
 $("stopSess").onclick=stopSession;
 $("resetSess").onclick=resetSession;
 $("sumBtn").onclick=()=>{ if(S&&S.rows.length) showSummary(S.start,S.bal,S.rows,S.trades,S.wins,S.feed==="live"?"live public prices from "+(Feed.source||"Coinbase Exchange"):"seed "+S.seed); };
@@ -2718,7 +2890,7 @@ function setMode(which){ if(running) return;
   if(window.G6_HIVE_ACCOUNT&&G6_HIVE_ACCOUNT.paintFund) G6_HIVE_ACCOUNT.paintFund();
   else if($("fundPanel")) $("fundPanel").hidden=which!=="live";
   if($("liveArmBox")) $("liveArmBox").hidden=which!=="live";
-  if(sess){ if(!S){ $("balNum").textContent=money(parseFloat($("inBal").value)||10000); drawPos(null,0,which==="live"?"LIVE SESSION · XLM/USDC ON STELLAR DEX":"PRESS RUN DEMO SESSION"); drawEquity(1); } sessLabel(); setSessState(sessState); if(which==="live"&&window.G6_AUTH) G6_AUTH.refreshFund(); }
+  if(sess){ if(!S){ drawPos(null,0,which==="live"?"LIVE SESSION · XLM/USDC ON STELLAR DEX":"PRESS RUN DEMO SESSION"); drawEquity(1); } sessLabel(); setSessState(sessState); if(which==="live"&&window.G6_AUTH) G6_AUTH.refreshFund(); }
   else if(markets.length){ selectMarket(current); }
   if(which==="live"&&window.AlphaHiveLiveView) AlphaHiveLiveView.show(); }
 $("modeSingle").onclick=()=>setMode("single"); $("modeSession").onclick=()=>setMode("demo");
